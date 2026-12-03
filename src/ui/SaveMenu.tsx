@@ -28,17 +28,20 @@ import { OLD_SITE, oldSiteFor, openOriginal } from './oldSite';
 import { openFailed } from './openTrouble';
 import { Icon } from './icons';
 import { noteDismiss } from './dismissClick';
-import { openAccount, openShareDialog, openSubmitDialog } from './AccountDialogs';
+import { openAccount, openShareAsk, openShareDialog, openSubmitDialog } from './AccountDialogs';
 import { askFull, fullStatusOf, refusalOf, useFullJob, useFullOverview, type FullStatus } from './fullWorldView';
 import { menuItem, shareItem } from './fullWorldWords';
 import { showToast } from './toastStore';
 import { useSession } from '../account/session';
 import { saveAsNew } from './FrozenWorld';
 import { LONG_HINT, MomentCheck, copyShareLink, momentNow, shareCopiedToast, useMomentOn } from './shareMoment';
-import { contentTrouble, pendingOf } from './worldStore';
+import { contentTrouble, pendingOf, simWaitOf } from './worldStore';
 import { SHARE_BANNED, SUBMIT_WORLD_MAX, askPhone, phoneRequired, submitMenuItem, useSubmitBan, useSubmitWorldOn, type SubmitWork } from './submitView';
 import { RemoveDataItem, pluginNames, usePluginData } from './plugins/saveItems';
 import { useNarrow } from './device';
+import { SIM_NO_LINK, simWaitText, useSimLinkOff } from './world/simAsk';
+import { MAP_NO_LINK, useMapLinkOff } from './world/mapAsk';
+import { pluginsUiOn } from './plugins/flag';
 
 export interface SaveMenuProps {
   /** 世界生成完了(能存) */
@@ -121,6 +124,9 @@ export function SaveMenu({ ready, icon }: SaveMenuProps) {
   const full = storageIsFull() || vaultFullSeen();
   const session = useSession();
   const curId = cur?.id;
+  const simOff = useSimLinkOff();
+  // 用了地图插件:配方里没有插件,和地图留着的世界一样不给配方链接
+  const mapOff = useMapLinkOff();
   const oldRecipe = cur?.oldRecipe !== undefined;
   const kept = keptFrom(edits);
   const [failedId, setFailedId] = useState<string | null>(null);
@@ -136,6 +142,16 @@ export function SaveMenu({ ready, icon }: SaveMenuProps) {
     };
   }, [checkFailed, curId, v]);
   const failed = checkFailed && failedId === curId;
+  // 用了推演插件、本机没有同一版:内容先照原样留着,等装上再存
+  const [simWait, setSimWait] = useState<{ id: string; ids: string[] } | null>(null);
+  useEffect(() => {
+    if (!open || !curId || !pluginsUiOn()) return;
+    let live = true;
+    void simWaitOf(curId).then((ids) => live && setSimWait(ids.length ? { id: curId, ids } : null));
+    return () => {
+      live = false;
+    };
+  }, [open, curId, v]);
   const recipeOnly = oldRecipe || failed;
   // 存成文件有多大:菜单开着才算;存储满了时写不准(页面里的比存着的新),不写
   const [size, setSize] = useState<{ id: string; note: string; bytes: number } | null>(null);
@@ -194,8 +210,8 @@ export function SaveMenu({ ready, icon }: SaveMenuProps) {
   const fullStatus: FullStatus = fo && curId ? fullStatusOf(fo, curId, curStored?.save) : { kind: 'never' };
   const fullBytes = size && hasFile && size.id === curId ? size.bytes : null;
   const fullItem = open && fo && fullOn && curId ? menuItem({ id: curId, status: fullStatus, refusal: refusalOf(fo, curId, fullBytes), job: fullJob, bytes: fullBytes, overview: fo, recipeOnly: oldRecipe || !!curStored?.draft || !!curStored?.map, failed, pending: pendingId === curId, kept: !!kept }) : null;
-  const shareFull = fullOn ? shareItem(fullStatus, !!kept) : null;
-  const shareOff = banned ? true : plgData.length ? true : shareFull ? shareFull.off : !!kept;
+  const shareFull = fullOn ? shareItem(fullStatus, !!kept || mapOff) : null;
+  const shareOff = banned ? true : plgData.length ? true : shareFull ? shareFull.off : !!kept || mapOff;
   const submitItem =
     open && submitOn && curId
       ? submitMenuItem({ ban: banned, pending: pendingId === curId, extras: extras?.id === curId ? extras.parts : [], bytes: fullBytes, maxBytes: fo?.limits.worldBytes ?? SUBMIT_WORLD_MAX })
@@ -287,7 +303,7 @@ export function SaveMenu({ ready, icon }: SaveMenuProps) {
     if (!cur) return;
     setOpen(false);
     if (banned) return openSubmitDialog({ kind: 'world', worldId: cur.id, title: title ?? '' }, 'ban-share');
-    const go = () => openShareDialog(cur.id, title ?? '');
+    const go = () => (shareFull?.ask && !plgData.length ? openShareAsk(cur.id, title ?? '') : openShareDialog(cur.id, title ?? ''));
     if (phoneRequired()) askPhone({ for: 'share', then: go });
     else go();
   };
@@ -362,20 +378,20 @@ export function SaveMenu({ ready, icon }: SaveMenuProps) {
               <span>
                 <b>分享…</b>
                 <small className={plgData.length && !banned ? 'plg-off' : undefined}>
-                  {banned ? SHARE_BANNED : plgData.length ? PLUGIN_DATA_SHARE : shareFull ? shareFull.small : kept ? NO_LINK : '生成一个链接，别人打开就能看；随时能停止'}
+                  {banned ? SHARE_BANNED : plgData.length ? PLUGIN_DATA_SHARE : shareFull ? shareFull.small : kept || mapOff ? NO_LINK : '生成一个链接，别人打开就能看；随时能停止'}
                 </small>
               </span>
             </button>
           ) : (
             <>
-              <button className={`save-it${kept || plgData.length ? ' off' : ''}`} data-act="share-link" aria-disabled={kept || plgData.length ? true : undefined} disabled={!cur} onClick={kept || plgData.length ? undefined : shareLink}>
+              <button className={`save-it${kept || mapOff || plgData.length || simOff ? ' off' : ''}`} data-act="share-link" aria-disabled={kept || mapOff || plgData.length || simOff ? true : undefined} disabled={!cur} onClick={kept || mapOff || plgData.length || simOff ? undefined : shareLink}>
                 <Icon name="link" size={17} />
                 <span>
                   <b>复制配方链接</b>
-                  {plgData.length ? <small className="plg-off">这个世界里有插件{plgNames}存的数据，不能公开分享。要发给别人，请存成文件</small> : <small>{kept ? NO_LINK : RECIPE_HINT}</small>}
+                  {plgData.length ? <small className="plg-off">这个世界里有插件{plgNames}存的数据，不能公开分享。要发给别人，请存成文件</small> : <small>{simOff ? SIM_NO_LINK : mapOff && !kept ? MAP_NO_LINK : kept ? NO_LINK : RECIPE_HINT}</small>}
                 </span>
               </button>
-              {at && !kept && !plgData.length && <MomentCheck at={at} on={momentOn} onChange={setMomentOn} />}
+              {at && !kept && !mapOff && !plgData.length && !simOff && <MomentCheck at={at} on={momentOn} onChange={setMomentOn} />}
             </>
           )}
           {submitItem && (
@@ -388,6 +404,15 @@ export function SaveMenu({ ready, icon }: SaveMenuProps) {
             </button>
           )}
           {plgData.length > 0 && curId && <RemoveDataItem worldId={curId} list={plgData} phone={narrow} onDone={() => setOpen(false)} />}
+          {simWait && simWait.id === curId && (
+            <div className="save-it off" data-act="sim-wait">
+              <Icon name="warn" size={17} />
+              <span>
+                <b>还没存好</b>
+                <small>{simWaitText(simWait.ids)}</small>
+              </span>
+            </div>
+          )}
           {failed && (
             <button className="save-it" data-act="save-again" onClick={saveAgain}>
               <Icon name="save" size={17} />

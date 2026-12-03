@@ -4,7 +4,7 @@
  * (回到新建这一步,设定照原样带过去,存成另一个世界);右栏是随时能改的「纪年」(EraSettings.tsx)和「月份」(MonthSettings.tsx;窄屏放在最上面)。
  * 「地图」—— 种子、世界参数、改过的地形;右栏是这张地图上的几个文明(点了打开)、"在这张地图上打造新文明…"、"回放世界形成"。
  *
- * 世界参数的滑条(ParamSlider;滑条的定义在 genesisSliders.ts)、推演年数的开关和滑条(YearsRows)在这里,新建世界(studio/Studio.tsx)用。
+ * 世界参数的滑条(ParamSlider;滑条的定义在 genesisSliders.ts)在这里,新建世界(studio/Studio.tsx)用。
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { World, WorldParams } from '../gen/world';
@@ -12,8 +12,8 @@ import { speedText, terrainBrief as terrainCostBrief } from '../gen/civ/frontier
 import { CALAMITY_NAMES, cleanCalamity } from '../gen/civ/calamity';
 import { originCiv, originSpots } from './studio/origins';
 import type { Civ } from '../gen/civ/types';
-import { END_YEAR_DEFAULT, civSeedOf, cleanEndYear, endYearOf, type TerrainKind } from '../gen/edits';
-import { setEndYear, useEdits } from './editsStore';
+import { civSeedOf, endYearOf, type TerrainKind } from '../gen/edits';
+import { useEdits } from './editsStore';
 import { currentWorld, keptFrom, listWorlds, useSavesVersion } from './saveStore';
 import { civName, mapMates } from './mapGroups';
 import { openWorldById, startNewCiv } from './newCivAction';
@@ -30,11 +30,13 @@ import { useNarrow } from './device';
 import { ParamField, rangeFill } from './ParamField';
 import { pluginsUiOn } from './plugins/flag';
 import { WorldPluginsSlot } from './plugins/layerSlots';
-import { CONT_SLIDERS, SLIDERS, YEARS_NOTE, YEARS_ON, YEARS_SLIDER, YEARS_SWITCH, contDefault, yearsSpan, type SliderLike } from './genesisSliders';
+import { useSimNow } from './world/simNow';
+import { useMapNow } from './world/mapNow';
+import { CONT_SLIDERS, SLIDERS, contDefault, yearsSpan, type SliderLike } from './genesisSliders';
 import './ai.css';
 
-// 滑条、推演年数的说法、参数简写在 genesisSliders.ts(新建弹窗也用),这里照旧一起导出
-export { CONT_SLIDERS, SLIDERS, YEARS_NOTE, YEARS_ON, YEARS_SLIDER, YEARS_SWITCH, contBrief, contDefault, northText, paramsSide, yearsSpan, type SliderLike } from './genesisSliders';
+// 滑条、参数简写在 genesisSliders.ts(新建弹窗也用),这里照旧一起导出
+export { CONT_SLIDERS, SLIDERS, contBrief, contDefault, northText, paramsSide, yearsSpan, type SliderLike } from './genesisSliders';
 
 const KIND_NAME: Record<TerrainKind, string> = { volcano: '火山', range: '山脉', lake: '湖', raise: '抬起陆地', sink: '沉成海', river: '河', wet: '更湿', dry: '更干', warm: '更暖', cold: '更冷', lift: '抬高', lower: '压低', smooth: '平滑', flatten: '抹平', setHeight: '定高', delWater: '删河湖' };
 
@@ -97,28 +99,6 @@ export function ParamSlider({
   );
 }
 
-/**
- * 新建界面「世界参数」里最后三样:开关「推演超过 3000 年」(默认关),下面一直写着那段说明;
- * 开了才有「推演到」滑条(刚打开在 YEARS_ON 年,松手才算数)。改的是当前世界的修改(editsStore 的 setEndYear)
- */
-export function YearsRows({ disabled }: { disabled?: boolean }) {
-  const raw = useEdits().endYear;
-  const on = raw !== undefined;
-  const end = cleanEndYear(raw) ?? END_YEAR_DEFAULT;
-  return (
-    <>
-      <button className="sb-row nw-years" role="switch" aria-checked={on} data-act="years-switch" disabled={disabled} onClick={() => setEndYear(on ? undefined : YEARS_ON)}>
-        <span className="sb-row-main">
-          <b>{YEARS_SWITCH}</b>
-        </span>
-        <span className={`ai-switch${on ? ' on' : ''}`} aria-hidden="true" />
-      </button>
-      <p className="nw-years-note">{YEARS_NOTE}</p>
-      {on && <ParamSlider s={YEARS_SLIDER} value={end} disabled={disabled} onCommit={setEndYear} />}
-    </>
-  );
-}
-
 export interface SettingsProps {
   params: WorldParams;
   /** 第 0 年的星球(文明起源落在哪一州要看它;有地形大事时是大事以前的那颗) */
@@ -148,6 +128,18 @@ function rulesText(r: RuleSet | undefined): string {
   if (!r) return OFFICIAL_RULES_NAME;
   const m = myRulesFor(r);
   return m?.newer ? `${r.name}（第 ${r.version} 版，我的规则里已是第 ${m.mine.rules.version} 版）` : ruleSetLabel(r);
+}
+
+/** 这个世界用的推演插件(插件界面开着、用了推演插件才有):「厌战、宗教生效」 */
+function useSimNames(worldId: string | undefined): string | null {
+  const s = useSimNow();
+  return pluginsUiOn() && s && s.id === worldId ? s.list.map((p) => p.name ?? p.id).join('、') : null;
+}
+
+/** 这个世界用的地图插件(按出手的先后);没用 = null */
+function useMapNames(worldId: string | undefined): string | null {
+  const s = useMapNow();
+  return s && s.id === worldId ? s.list.map((p) => p.name ?? p.id).join('、') : null;
 }
 
 /** 「规则」一行(入口开着时才有):点了用调规则的大卡看这个世界用的那一版(只能看;官方的看官方规则) */
@@ -189,6 +181,8 @@ export function SettingsPage(p: SettingsProps) {
   const keptOf = keptFrom(edits);
   const end = endYearOf(edits);
   const narrow = useNarrow();
+  const simNames = useSimNames(cur?.id);
+  const mapNames = useMapNames(cur?.id);
   const [tab, setTab] = useState<SettingsTab>('civ');
   const seg = (
     <div className="ov-seg" role="tablist">
@@ -250,6 +244,12 @@ export function SettingsPage(p: SettingsProps) {
               <span>改过的地形</span>
               <b>{terrainBrief(edits.terrain, edits.sketch)}</b>
             </div>
+            {mapNames && (
+              <div className="ov-kv-row" data-param="map-plugins">
+                <span>地图插件</span>
+                <b>{mapNames}</b>
+              </div>
+            )}
           </div>
           {keptOf && <p className="ov-txt dim ov-kept-note">这张地图是旧世界留下的，不会再按种子重新长。</p>}
         </section>
@@ -262,6 +262,7 @@ export function SettingsPage(p: SettingsProps) {
             {p.replay.on ? (p.replay.ready ? '正在回放' : '正在准备回放') : '回放世界形成'}
           </button>
         </section>
+        {pluginsUiOn() && cur && <WorldPluginsSlot worldId={cur.id} />}
       </div>
     );
   }
@@ -296,6 +297,12 @@ export function SettingsPage(p: SettingsProps) {
           </div>
           {/* 只有建好、存着的世界能另存一份重推(别人分享来看看的、存不进浏览器的不行) */}
           {rulesUiOn() && <RulesRow rules={edits.rules} worldId={cur?.kind === 'created' ? cur.id : undefined} />}
+          {simNames && (
+            <div className="ov-kv-row" data-param="sim-plugins">
+              <span>推演插件</span>
+              <b>{simNames}</b>
+            </div>
+          )}
           <div className="ov-kv-row" data-param="spread">
             <span>民族扩散</span>
             <b>{speedText(edits.frontier?.spread ?? 1)}</b>
@@ -318,7 +325,7 @@ export function SettingsPage(p: SettingsProps) {
           <p className="ov-txt">这些一变，文明就要整个重来。想试试别的样子，可以以「{title || '它'}」为底稿另建一个世界：设定带过去，地图按新版重新长，和这里的不一样。</p>
         ) : (
           <p className="ov-txt">
-            这些一变，文明就要整个重来。想试试别的样子，可以以{title || '它'}为底稿另建一个世界：设定全部带过去，改过的名字和干预也跟过去，
+            这些一变，文明就要整个重来。想{simNames ? '换个样子（比如换推演插件、拨滑条）' : '试试别的样子'}，可以以{title || '它'}为底稿另建一个世界：设定全部带过去，改过的名字和干预也跟过去，
             {title || '原来的世界'}本身不变。
           </p>
         )}

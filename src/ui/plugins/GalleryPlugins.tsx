@@ -2,10 +2,11 @@
  * 作品墙上的插件:「插件」页签里的卡片、点开的详情(试跑截图、要用到什么、版本和文件、举报、装上)。
  * 装上弹的是插件页那张权限框(审过的那种),装好以后详情里换成「已装上」;装着旧版的换成「更新…」。
  */
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { coverUrl, fetchWork, isWorkGone, loadGallery, reportWork, useGallery, wasReported, type GalleryWork } from '../../account/gallery';
 import { serverBase } from '../../account/server';
+import { permissionFooter, permissionLines } from '../../plugin/pluginCaps';
 import { PLUGIN_FILE_EXT, PluginFileError } from '../../plugin/pluginFile';
 import { listPlugins, type InstalledPlugin } from '../../plugin/pluginStore';
 import { Dialog } from '../AccountDialogs';
@@ -14,9 +15,9 @@ import { dayText, workWho } from '../Gallery';
 import ReportBox from '../ReportBox';
 import { Icon } from '../icons';
 import { openPlugins, subscribePluginsOpen } from './entry';
-import { capChips, compareVersions, wallPlugin, wallPlugins, type WallPlugin } from './galleryPlugin';
+import { capChips, compareVersions, usesExperimental, wallPlugin, wallPlugins, type WallPlugin } from './galleryPlugin';
 import { noteWall, wallFile } from './galleryWatch';
-import { Ico, InstallBox, Perms, SaidBox, UpdateBox, installAsk, type Ask, type Said } from './PluginWindow';
+import { Ico, InstallBox, Perms, SaidBox, UpdateBox, installAsk, newerSaid, type Ask, type Said } from './PluginWindow';
 import { PluginIcon } from './pluginIcons';
 import { addedLines, sizeText, versionLabel } from './pluginText';
 import { useVerdicts, verdictOf } from './verdict';
@@ -78,13 +79,37 @@ function Caps({ p, license }: { p: WallPlugin; license?: boolean }) {
   );
 }
 
-/** 「插件」页签:电脑四列,手机一行一个 */
-export function PluginCards({ works, phone, onOpen }: { works: readonly GalleryWork[]; phone: boolean; onOpen: (w: GalleryWork) => void }) {
+/** 用了实验接口的插件卡上那个小标签 */
+function TrialTag() {
+  return (
+    <span className="plg-tag" data-testid="plugin-trial-tag">
+      <Icon name="flask" size={11} />
+      实验
+    </span>
+  );
+}
+
+/** 「插件」页签:电脑四列,手机一行一个。搜的时候 works 只是搜到的几个、wall 是作品墙上全部的(记各插件的版本要全的),hl 把搜到的字标出来 */
+export function PluginCards({
+  works,
+  wall = works,
+  phone,
+  onOpen,
+  hl,
+}: {
+  works: readonly GalleryWork[];
+  wall?: readonly GalleryWork[];
+  phone: boolean;
+  onOpen: (w: GalleryWork) => void;
+  hl?: (s: string) => ReactNode;
+}) {
   useVerdicts();
   const list = useInstalled();
-  useEffect(() => noteWall(works), [works]);
+  useEffect(() => noteWall(wall), [wall]);
   const items = wallPlugins(works).filter(({ p }) => !verdictOf(p.sum, p.id).blocked);
   if (!items.length) return <p className="gl-none">还没有插件</p>;
+  const t = (s: string) => (hl ? hl(s) : s);
+  const found = hl ? ' found' : '';
   return (
     <div className={phone ? 'pw-list' : 'gl-grid'} role="list" data-testid="gallery-plugins">
       {items.map(({ w, p }) => {
@@ -95,25 +120,26 @@ export function PluginCards({ works, phone, onOpen }: { works: readonly GalleryW
         const bg = cover ? { backgroundImage: `url("${cover}")` } : undefined;
         if (phone)
           return (
-            <button key={w.id} className="gl-card pw-card pw-row" role="listitem" data-work={w.id} data-kind="plugin" onClick={() => onOpen(w)}>
+            <button key={w.id} className={`gl-card pw-card pw-row${found}`} role="listitem" data-work={w.id} data-kind="plugin" onClick={() => onOpen(w)}>
               <span className="gl-cover" style={bg} />
               <span className="pw-body">
                 <span className="pw-head">
                   <PluginIcon src={iconUrl(w, p)} size="sm" className="pw-ic" />
-                  <b className="gl-name">{title}</b>
+                  <b className="gl-name">{t(title)}</b>
                   <span className="plg-tag">{versionLabel(p.version)}</span>
+                  {usesExperimental(p) && <TrialTag />}
                   {have && <span className="plg-tag ok">已装上</span>}
                 </span>
                 <span className="gl-by">
-                  {w.by ? `${w.by}，` : ''}开源 {p.license}
+                  {w.by && <>{t(w.by)}，</>}开源 {p.license}
                 </span>
-                {blurb && <span className="gl-blurb">{blurb}</span>}
+                {blurb && <span className="gl-blurb">{t(blurb)}</span>}
                 <Caps p={p} />
               </span>
             </button>
           );
         return (
-          <button key={w.id} className="gl-card pw-card" role="listitem" data-work={w.id} data-kind="plugin" onClick={() => onOpen(w)}>
+          <button key={w.id} className={`gl-card pw-card${found}`} role="listitem" data-work={w.id} data-kind="plugin" onClick={() => onOpen(w)}>
             <span className="gl-cover" style={bg}>
               <span className="gl-tags">
                 <span className="gl-tag">插件</span>
@@ -129,17 +155,18 @@ export function PluginCards({ works, phone, onOpen }: { works: readonly GalleryW
               <PluginIcon src={iconUrl(w, p)} size="md" className="pw-ic" />
               <span className="pw-tt">
                 <span className="gl-row1">
-                  <b className="gl-name">{title}</b>
+                  <b className="gl-name">{t(title)}</b>
                   <span className="gl-at">{dayText(p.updatedAt || w.addedAt)}</span>
                 </span>
                 <span className="gl-by pw-by">
-                  {w.by}
+                  {hl ? <span>{hl(w.by)}</span> : w.by}
                   <span className="plg-tag">{versionLabel(p.version)}</span>
                   <span className="plg-tag ok">审过</span>
+                  {usesExperimental(p) && <TrialTag />}
                 </span>
               </span>
             </span>
-            {blurb && <span className="gl-blurb">{blurb}</span>}
+            {blurb && <span className="gl-blurb">{t(blurb)}</span>}
             <Caps p={p} license />
           </button>
         );
@@ -168,7 +195,8 @@ type Step = { kind: 'ask'; a: Ask } | { kind: 'said'; said: Said };
 
 /**
  * 点开一个插件:id = 作品编号;w / item = 已经有的(作品墙上点的、打开网址时取好的),没有就去取。
- * inPlace = 放在作品墙那一页里(提示条盖得住它);onUpdate = 在插件页里点「看看」打开的:装着旧版时「更新…」交给插件页
+ * inPlace = 放在作品墙那一页里(提示条盖得住它);onUpdate = 在插件页里点「看看」打开的:装着旧版时「更新…」交给插件页;
+ * direct = 直接装:取到就弹权限框,装好、取消都关掉(取不到才露出详情说为什么);want = 只装这一版(指纹),作品墙上换了版本就不装
  */
 export function PluginWorkDialog({
   id,
@@ -178,11 +206,15 @@ export function PluginWorkDialog({
   inPlace,
   onClose,
   onUpdate,
+  direct,
+  want,
 }: {
   id: string;
   w?: GalleryWork;
   item?: GalleryWork;
   phone: boolean;
+  direct?: boolean;
+  want?: string;
   inPlace?: boolean;
   onClose: () => void;
   onUpdate?: () => void;
@@ -221,7 +253,8 @@ export function PluginWorkDialog({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || busy) return;
       e.stopPropagation();
-      setStep(null);
+      if (direct) onClose();
+      else setStep(null);
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -235,6 +268,7 @@ export function PluginWorkDialog({
       await installAsk(a, phone);
       setStep(null);
       await refreshInstalled();
+      if (direct) onClose();
     } catch {
       setStep({ kind: 'said', said: { kind: 'failed', name: a.opened.manifest.name } });
     } finally {
@@ -242,28 +276,42 @@ export function PluginWorkDialog({
     }
   };
 
-  const start = async () => {
-    if (!w || !p) return;
+  /** 取插件文件、弹权限框;交回 false = 什么框都没弹(已经装着同一版、取不到) */
+  const start = async (): Promise<boolean> => {
+    if (!w || !p) return false;
+    if (want && p.sum !== want) {
+      setErr('作品墙上这个插件已经换了版本，没有你要的那一版了');
+      return true;
+    }
     setBusy(true);
     setErr('');
     try {
       const { bytes, opened } = await wallFile(w.id, p.sum);
       const m = opened.manifest;
       const v = verdictOf(opened.sum, m.id);
-      if (v.blocked) return setStep({ kind: 'said', said: { kind: 'blocked', name: m.name, version: m.version, ...v.blocked } });
+      if (v.blocked) return void setStep({ kind: 'said', said: { kind: 'blocked', name: m.name, version: m.version, ...v.blocked } }), true;
       const old = (await listPlugins().catch(() => [] as InstalledPlugin[])).find((x) => x.id === m.id);
-      if (old?.current.sum === opened.sum) return void (await refreshInstalled());
-      if (!old) return setStep({ kind: 'ask', a: { kind: 'install', bytes, opened, file: '从作品墙装', verdict: { reviewed: true, blocked: null }, work: w.id } });
+      if (old?.current.sum === opened.sum) return void (await refreshInstalled()), false;
+      if (!old) return void setStep({ kind: 'ask', a: { kind: 'install', bytes, opened, file: '从作品墙装', verdict: { reviewed: true, blocked: null }, work: w.id } }), true;
       const a: Ask = { kind: 'update', bytes, opened, file: '', old, added: addedLines(old.current.manifest, m), work: w.id, note: p.note };
       if (a.added.length) setStep({ kind: 'ask', a });
       else await finish(a);
+      return true;
     } catch (e) {
-      if (e instanceof PluginFileError && e.kind === 'newer') setStep({ kind: 'said', said: { kind: 'newer', name: e.plugin ?? p.name, need: e.need ?? '新版网站的东西' } });
+      if (e instanceof PluginFileError && e.kind === 'newer') setStep({ kind: 'said', said: newerSaid(e, p.name) });
       else setErr(`没取到插件文件：${e instanceof Error ? e.message : String(e)}`);
+      return true;
     } finally {
       setBusy(false);
     }
   };
+  const started = useRef(false);
+  useEffect(() => {
+    if (!direct || started.current || !w || !p) return;
+    started.current = true;
+    void start().then((shown) => !shown && onClose());
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 取到作品就开始,只一次
+  }, [direct, w, p]);
 
   const showLicense = async () => {
     if (lic !== null) return setLic(null);
@@ -278,7 +326,7 @@ export function PluginWorkDialog({
   };
 
   if (step) {
-    const back = () => setStep(null);
+    const back = () => (direct ? onClose() : setStep(null));
     const box =
       step.kind === 'said' ? (
         <SaidBox said={step.said} phone={phone} onOk={back} />
@@ -303,6 +351,8 @@ export function PluginWorkDialog({
     );
   }
 
+  // 直接装:权限框弹出来之前不露出详情
+  if (direct && !err && !gone) return null;
   const label = w && p ? titleOf(w, p) : '插件';
   const close = (
     <button className="acct-x" onClick={onClose} title="关闭" aria-label="关闭">
@@ -375,7 +425,7 @@ export function PluginWorkDialog({
     <Dialog phone={phone} label={label} width={600} onClose={onClose} head={<span />} testId="gallery-plugin" className="gl-pdlg pw-dlg" inPlace={inPlace}>
       <div className="pw-scroll">
         <div className="gl-pcover pw-cover" style={cover ? { backgroundImage: `url("${cover}")` } : undefined}>
-          {seed !== undefined && <span className="pw-shot">审核时在种子 {seed} 上跑出来的样子</span>}
+          {seed !== undefined && <span className="pw-shot">在种子 {seed} 上试跑的样子</span>}
           {shots.length > 1 && (
             <span className="pw-dots">
               {shots.map((s, i) => (
@@ -384,6 +434,10 @@ export function PluginWorkDialog({
             </span>
           )}
           {close}
+        </div>
+        <div className="pw-band">
+          <Icon name="lock" size={15} />
+          <span>{permissionFooter(permissionLines(p), p.role)}</span>
         </div>
         <div className="acct-body">
           <div className="pw-title">
@@ -403,7 +457,7 @@ export function PluginWorkDialog({
           </div>
           {(w.blurb || p.description) && <p className="pw-blurb">{w.blurb || p.description}</p>}
           <div className="plg-sec">它要用到</div>
-          <Perms m={p} />
+          <Perms m={p} safe={false} />
           <div className="plg-sec">版本和文件</div>
           <div className="plg-grp plg-kv pw-kv" data-testid="plugin-versions">
             {vers.slice(0, phone ? 2 : 3).map((v, i) => (

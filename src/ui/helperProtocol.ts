@@ -14,8 +14,15 @@
  *      画不出来: { type: 'civ-atlas:rendered', v, id, ok: false, error: '中文的原因' }
  *   第 3 版(审插件的试跑):
  *      后台 → 网站 { type: 'civ-atlas:trial', v: 3, id, file(插件文件,Blob 或 ArrayBuffer), seeds?(只认 7、2024,不给 = 两个都跑) }
- *      网站 → 后台 { type: 'civ-atlas:trial-done', v: 3, id, ok: true, runs: [{ seed, ok, ms, error?, log, did, shots: { map?, panel? } }] }
+ *      网站 → 后台 { type: 'civ-atlas:trial-done', v: 3, id, ok: true, runs: [{ seed, ok, ms, error?, log, did?, shots: { map?, card?, panel? }, sim? }] }
  *                  (runs 和后台存试跑结果的接口收的一样;插件自己出错、没开成都算一份 ok = false 的 run)
+ *                  shots.map 是详情图、shots.card 是封面(不放小字),都照插件在试跑里留下了什么画(plugin/trialPicture.ts);
+ *                  交了 map 就一定交 card,一张都画不出来两样都不交(只交 map 的是这一版以前的网站)
+ *                  推演插件(清单 role: 'sim')不带 did,带 sim(plugin/simTrial.ts 的 SimTrial):各推 3000 年和官方比的几样数、
+ *                  插件写的编年史前 20 句、分段推和一口气推一不一样
+ *                  地图插件(清单 role: 'map')不带 did,带 map(plugin/mapTrial.ts 的 MapTrial):不带 / 带插件各长一张比的几样数、
+ *                  每一口多久、长两遍和改一笔一不一样、各推 3000 年;
+ *                  shots.views 是地形、气温、降水、群落四样图各一对(不带 / 带插件,600×300),shots.layers 是它的图层盖在带插件的地形图上(按图层编号)
  *                  { type: 'civ-atlas:trial-done', v: 3, id, ok: false, error }(网站这边没跑成,比如生成不了示例世界)
  *
  * - 只认网站所配服务器(VITE_AI_SERVER)那个来源、从上一层框发来的消息;回话也只发给那个来源。没配服务器 = 不帮(不出声)
@@ -31,6 +38,8 @@
  * 一次画一个,后到的排在后面。
  */
 import { RULES_NAME_MAX, UNNAMED_RULES } from '../gen/civ/ruleSet';
+import type { MapTrial } from '../plugin/mapTrial';
+import type { SimTrial } from '../plugin/simTrial';
 
 export const HELPER_V = 1;
 export const HELPER_V2 = 2;
@@ -84,6 +93,10 @@ export interface TrialRequest {
   seeds: number[];
 }
 
+/** 地图插件并排比的四样图 */
+export const MAP_VIEWS = ['terrain', 'temperature', 'precipitation', 'biomes'] as const;
+export type MapView = (typeof MAP_VIEWS)[number];
+
 /** 一个种子的试跑结果(和后台存试跑结果的接口收的一样) */
 export interface TrialRun {
   seed: number;
@@ -91,9 +104,24 @@ export interface TrialRun {
   ms: number;
   error?: string;
   log: string[];
-  did: { got: string; picked: string; drew: string; wrote: string; said: string };
+  /** 工具插件做了什么 */
+  did?: { got: string; picked: string; drew: string; wrote: string; said: string };
   /** JPEG 的 data: 网址;没截到 = 不带 */
-  shots: { map?: string; panel?: string };
+  shots: {
+    /** 详情图(1200×600):照插件留下了什么画,见 plugin/trialPicture.ts */
+    map?: string;
+    /** 封面(1200×600,不放小字);交了 map 就一定交 card,一张都画不出来两样都不交 */
+    card?: string;
+    panel?: string;
+    /** 地图插件:不带插件、带插件各一张 */
+    views?: Partial<Record<MapView, { official?: string; plugin?: string }>>;
+    /** 地图插件:图层编号 → 盖在带插件的地形图上 */
+    layers?: Record<string, string>;
+  };
+  /** 推演插件 */
+  sim?: SimTrial;
+  /** 地图插件 */
+  map?: MapTrial;
 }
 
 export interface HelperInfo {

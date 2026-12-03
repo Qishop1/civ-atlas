@@ -311,7 +311,7 @@ async function exportMap(m: MapInput, scale: ExportScale, format: ImageFormat): 
   const legendBoxes = mapLegendCanvasBoxes(m, scale);
   detail.markCount = m.marks?.length ? drawExportMarks(ctx, m, scale, m.marks, n.placed, undefined, legendBoxes) : 0;
   if (m.trail) detail.trailDots = drawExportTrail(ctx, m, scale, m.trail, n.placed, legendBoxes);
-  if (m.pluginMarks?.length) detail.pluginMarks = drawExportPluginMarks(ctx, m, scale, m.pluginMarks);
+  if (m.pluginMarks?.length) detail.pluginMarks = drawExportPluginMarks(ctx, m, scale, m.pluginMarks, m.civ ? m.year : undefined);
   const t3 = performance.now();
   detail.labels = t3 - t2;
   detail.labelCount = n.labels;
@@ -460,7 +460,7 @@ export function ExportMenu({ data, civ: shown, plain, style, layer, look = 'clas
         const contours = getContourKind() ?? undefined;
         const contourDark = style === 'data' && MAP_LAYERS.some((l) => l.data === layer && l.dark);
         const r = await exportMap(
-          { world, raster, civ: ok ? civ : null, style, layer, look, year: y, show, center, projection, graticule, contours, contourDark, marks: markItems, trail, res: { ...getResourceView() }, ...pluginExport() },
+          { world, raster, civ: ok ? civ : null, style, layer, look, year: y, show, center, projection, graticule, contours, contourDark, marks: markItems, trail, res: { ...getResourceView() }, ...pluginExport(y) },
           scale,
           format,
         );
@@ -505,7 +505,7 @@ export function ExportMenu({ data, civ: shown, plain, style, layer, look = 'clas
       } else {
         if (!ok || !civ) throw new Error('文明还没推演完');
         const name = `${base}-${fileYear}-图例${x2}.png`;
-        const cv = await drawLegend({ civ, style, year: y, show, seed: seedN, layer, era }, scale);
+        const cv = await drawLegend({ civ, world, style, year: y, show, seed: seedN, layer, era }, scale);
         const blob = await toBlob(cv);
         download(blob, name);
         dbg = { job, name, bytes: blob.size, w: cv.width, h: cv.height, ms: performance.now() - t0 };

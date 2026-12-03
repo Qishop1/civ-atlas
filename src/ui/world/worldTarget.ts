@@ -1,6 +1,6 @@
 /**
  * 要打开的世界(Target)和围着它的几样小东西,App 和 ./useWorldLoad.ts 都用:
- *   - Target 从哪来:存着的(storedTarget)、新建中的(draftTarget、yearsEdits)、朋友的预设链接打开的新建弹窗(presetDialog)
+ *   - Target 从哪来:存着的(storedTarget)、新建中的(draftTarget、startEdits)、朋友的预设链接打开的新建弹窗(presetDialog)
  *   - 写进网址:这个世界(writeWorldUrl)、回我的世界(writeHomeUrl)、作品墙(writeGalleryUrl)
  *   - 推文明的请求里带的地形大事、地名风格、推演年数、拓荒起源天灾规则(upsOpt、namesOpt、yearsOpt、setupOpt;这一步带哪些见 yearsFor、setupFor)
  *   - 打开网页时去哪(FirstRoute)、作品墙那一页(WallView)、新建弹窗、分享说明、世界作品、分享短链接那一页的状态类型
@@ -10,14 +10,14 @@ import type { Civ } from '../../gen/civ/types';
 import { polityAlive } from '../../gen/readers/openQuery';
 import { cleanCalamity, type Calamity } from '../../gen/civ/calamity';
 import { cleanFrontier, cleanOrigins, sameFrontier, sameOrigins, type Frontier, type Origins } from '../../gen/civ/frontier';
-import { EMPTY_EDITS, GENERATOR_VERSION, cleanCivSeed, cleanEndYear, endParamOf, keptMapOf, type Upheaval, type WorldEdits } from '../../gen/edits';
+import { EMPTY_EDITS, GENERATOR_VERSION, cleanCivSeed, endParamOf, keptMapOf, type Upheaval, type WorldEdits } from '../../gen/edits';
 import { newWorldRules, worldTuning, type RuleSet } from '../../gen/civ/ruleSet';
 import type { WorldTuning } from '../../gen/civ/tuning';
 import type { NameMix } from '../../gen/names/mix';
 import { GEN_KEY, worldKey, type ResolvedMoment, type SaveFile, type SaveMoment, type SaveOrigin, type SaveView } from '../../gen/savefile';
-import { galleryHref, type GalleryItem } from '../../account/gallery';
+import { galleryHref, type GalleryItem, type GalleryWork } from '../../account/gallery';
 import { AREA_KEYS } from '../areaLink';
-import { navUrl, type NavState } from '../nav';
+import { navUrl, type NavState, type NavWork } from '../nav';
 import type { NewWorldInit, NewWorldMode } from '../NewWorldDialog';
 import { OWN_KEY } from '../oldSite';
 import type { SharedPreset } from '../presetStore';
@@ -25,6 +25,9 @@ import { randomSeedValue } from '../homeStart';
 import { isStored, loadWorld, newWorldId, type StoredWorld, type WorldKind } from '../saveStore';
 import type { DraftBase, Stage } from '../stageStore';
 import { showToast } from '../Toast';
+import type { MapPluginFile, SimPluginFile } from '../../plugin/pluginWorld';
+import { sameSims, simFilesNow } from './simNow';
+import { mapFilesNow, sameMaps } from './mapNow';
 
 /** 一个要打开的世界:生成(或直接用正在看的这一个)→ 套上修改 → 交给 saveStore 自动存 */
 export interface Target {
@@ -78,6 +81,8 @@ export interface Target {
   origin?: SaveOrigin | null;
   /** 新建时选的照手绘图生成(还没照图长出星球时靠它认;存下以后看草图里有没有那张图) */
   mode?: 'image';
+  /** 新建中、在修改一张存着的地图:那张地图的编号 */
+  edit?: string;
   /**
    * 在旧版本建的世界的地图上打造文明:那个世界存的地形校验。生成出来的地图和它对不上(现在的版本算出来不一样了)就不让打造
    */
@@ -93,13 +98,16 @@ export interface Target {
 
 /**
  * 作品墙盖在我的世界的位置上(和分享停了那一页一样):
- *   list  作品墙那一页(shown = 开着的新建参数 / 规则作品,打开它的网址时)
- *   work  打开一个作品的网址:正在取 / 撤下了 / 取不到
+ *   list  作品墙那一页(shown = 开着窗的作品,打开它的网址时取好了的;opening = 开着窗的世界 / 地图作品,列表里那一项,窗里再取)
+ *   work  打开一个作品的网址:正在取 / 撤下了 / 取不到(enter = 刷新回到世界 / 星球时:取到了直接进,不开窗)
  *   map   地图作品:整屏一颗星球
  * 世界作品打开就是平常的世界(只是看看,左上一条写作品;见 App 的 workFor)
  */
 /** state 里 plugin = 撤下了的是插件:网站停用的原因(作者自己撤下的是空的) */
-export type WallView = { kind: 'list'; shown?: GalleryItem } | { kind: 'work'; id: string; state: WorkGoneState } | { kind: 'map'; work: GalleryItem };
+export type WallView =
+  | { kind: 'list'; shown?: GalleryItem; opening?: GalleryWork }
+  | { kind: 'work'; id: string; state: WorkGoneState; enter?: NavWork }
+  | { kind: 'map'; work: GalleryItem };
 export type WorkGoneState = 'loading' | 'gone' | { plugin: string } | { error: string };
 
 /** 打开网页时去哪(App 的 firstRoute 算一次):我的世界 / 新建 / 某个世界;gone = 要回的世界已经删掉了(世界名);dialog = 开着新建弹窗 */
@@ -135,6 +143,7 @@ export function storedTarget(w: StoredWorld, from: 'stored' | 'restore'): Target
     saved: w.save.edits,
     title: w.save.title,
     base: w.base ?? null,
+    ...(w.edit ? { edit: w.edit } : {}),
     pristine: false,
     view: from === 'restore' ? undefined : (w.save.view ?? null),
     from,
@@ -143,12 +152,11 @@ export function storedTarget(w: StoredWorld, from: 'stored' | 'restore'): Target
   };
 }
 
-/** 新建时只定了推演年数(3000 = 什么都没有)、拓荒(默认 = 什么都没有)、规则(官方 = 什么都没有;盖上现在的换算版本)的修改 */
-export function yearsEdits(endYear: number | undefined, frontier?: Frontier, rules?: RuleSet): WorldEdits {
-  const y = cleanEndYear(endYear);
+/** 新建时只定了拓荒(默认 = 什么都没有)、规则(官方 = 什么都没有;盖上现在的换算版本)的修改;推演年数不定,一律先推 3000 年 */
+export function startEdits(frontier?: Frontier, rules?: RuleSet): WorldEdits {
   const f = cleanFrontier(frontier);
   const r = newWorldRules(rules);
-  return y || f || r ? { ...EMPTY_EDITS, ...(y ? { endYear: y } : {}), ...(f ? { frontier: f } : {}), ...(r ? { rules: r } : {}) } : EMPTY_EDITS;
+  return f || r ? { ...EMPTY_EDITS, ...(f ? { frontier: f } : {}), ...(r ? { rules: r } : {}) } : EMPTY_EDITS;
 }
 
 /** 一个新建中的世界(还没动过) */
@@ -158,7 +166,7 @@ export function draftTarget(params: WorldParams, base: DraftBase | null = null, 
 
 /** 朋友的预设链接打开的新建弹窗:第 2 步(随机生成),参数照链接填好;没带种子的随机给一个 */
 export function presetDialog(p: SharedPreset): { init: NewWorldInit; shared: SharedPreset } {
-  return { init: { mode: 'random', params: { ...p.params, seed: p.seed ?? randomSeedValue() }, step: 2, endYear: p.endYear }, shared: p };
+  return { init: { mode: 'random', params: { ...p.params, seed: p.seed ?? randomSeedValue() }, step: 2 }, shared: p };
 }
 
 /**
@@ -183,10 +191,7 @@ export function writeWorldUrl(t: Target) {
   const w = isStored(t.id) ? loadWorld(t.id) : null;
   if (w && worldKey(w.save.params) === worldKey(t.params)) q.set('w', t.id);
   else if (t.kind === 'draft') q.set('new', draftModeOf(t) === 'image' && !t.edits.sketch?.image ? 'image' : '1');
-  // 还没存下的新建:弹窗里开的推演年数也写上(存下以后在存档里)
-  const years = q.has('new') ? cleanEndYear(t.edits.endYear) : undefined;
-  if (years) q.set('years', String(years));
-  else q.delete('years');
+  q.delete('years');
   // 生成器版本:复制这个网址发给别人,以后版本更新了对方打开会说清变了什么。
   // 网址来自更新的版本(页面是旧的)就留着那个号:刷新还是旧页面照样提示,换到新页面就对上了。
   // 新建中还没存的(new=1)不带:打开这种网址是接着新建,用的总是现在的版本
@@ -234,7 +239,7 @@ export const yearsOpt = (endYear: number | undefined) => (endYear ? { endYear } 
  */
 export const yearsFor = (draft: boolean, edits: Pick<WorldEdits, 'endYear' | 'endTick'>) => (draft ? undefined : endParamOf(edits));
 /** 推文明时带的拓荒、起源、文明种子、「天灾」、规则里改过的规则项和换算版本(默认 = undefined) */
-export type CivSetup = { frontier?: Frontier; origins?: Origins; civSeed?: number; calamity?: Calamity; tuning?: WorldTuning; keptMap?: string };
+export type CivSetup = { frontier?: Frontier; origins?: Origins; civSeed?: number; calamity?: Calamity; tuning?: WorldTuning; keptMap?: string; simPlugins?: SimPluginFile[]; mapPlugins?: MapPluginFile[] };
 export const setupOpt = (s: CivSetup | undefined) => ({
   ...(s?.frontier ? { frontier: s.frontier } : {}),
   ...(s?.origins ? { origins: s.origins } : {}),
@@ -242,21 +247,28 @@ export const setupOpt = (s: CivSetup | undefined) => ({
   ...(s?.calamity ? { calamity: s.calamity } : {}),
   ...(s?.tuning ? { tuning: s.tuning } : {}),
   ...(s?.keptMap ? { keptMap: s.keptMap } : {}),
+  ...(s?.simPlugins?.length ? { simPlugins: s.simPlugins } : {}),
+  ...mapsOpt(s),
 });
+/** 长地图的请求带的地图插件(回放形成过程、地形大事预览这些不带别的设定的也带上;没用 = 不带) */
+export const mapsOpt = (s: CivSetup | undefined) => (s?.mapPlugins?.length ? { mapPlugins: s.mapPlugins } : {});
 /**
- * 这一步带的拓荒、起源、文明种子、「天灾」、规则:拓荒、起源、天灾、规则和推演年数一样,新建界面里只看星球、一律按默认推,创建以后按世界自己的;
- * 文明种子新建界面里就带着(星球上的地名、选起源时的州名照它长)。规则只带推演用的那部分(改过的规则项、世界记的换算版本;名字、地貌的叫法不改历史)
+ * 这一步带的拓荒、起源、文明种子、「天灾」、规则、推演插件:拓荒、起源、天灾、规则、推演插件和推演年数一样,新建界面里只看星球、一律按默认推,创建以后按世界自己的;
+ * 文明种子新建界面里就带着(星球上的地名、选起源时的州名照它长)。规则只带推演用的那部分(改过的规则项、世界记的换算版本;名字、地貌的叫法不改历史)。
+ * 地图插件哪一步都带(星球照它们长)
  */
 export function setupFor(draft: boolean, edits: Pick<WorldEdits, 'frontier' | 'origins' | 'civSeed' | 'calamity' | 'rules' | 'map'>): CivSetup | undefined {
   const civSeed = cleanCivSeed(edits.civSeed);
-  if (draft) return civSeed !== undefined ? { civSeed } : undefined;
+  const mapPlugins = mapFilesNow();
+  if (draft) return civSeed !== undefined || mapPlugins ? { ...(civSeed !== undefined ? { civSeed } : {}), ...(mapPlugins ? { mapPlugins } : {}) } : undefined;
   const frontier = cleanFrontier(edits.frontier);
   const origins = cleanOrigins(edits.origins);
   const calamity = cleanCalamity(edits.calamity);
   const tuning = worldTuning(edits.rules);
   const keptMap = keptMapOf(edits);
-  return frontier || origins || civSeed !== undefined || calamity || tuning || keptMap
-    ? { ...(frontier ? { frontier } : {}), ...(origins ? { origins } : {}), ...(civSeed !== undefined ? { civSeed } : {}), ...(calamity ? { calamity } : {}), ...(tuning ? { tuning } : {}), ...(keptMap ? { keptMap } : {}) }
+  const simPlugins = simFilesNow();
+  return frontier || origins || civSeed !== undefined || calamity || tuning || keptMap || simPlugins || mapPlugins
+    ? { ...(frontier ? { frontier } : {}), ...(origins ? { origins } : {}), ...(civSeed !== undefined ? { civSeed } : {}), ...(calamity ? { calamity } : {}), ...(tuning ? { tuning } : {}), ...(keptMap ? { keptMap } : {}), ...(simPlugins ? { simPlugins } : {}), ...(mapPlugins ? { mapPlugins } : {}) }
     : undefined;
 }
 export const sameSetup = (a: CivSetup | undefined, b: CivSetup | undefined) =>
@@ -265,6 +277,8 @@ export const sameSetup = (a: CivSetup | undefined, b: CivSetup | undefined) =>
   a?.civSeed === b?.civSeed &&
   a?.calamity === b?.calamity &&
   a?.keptMap === b?.keptMap &&
+  sameSims(a?.simPlugins, b?.simPlugins) &&
+  sameMaps(a?.mapPlugins, b?.mapPlugins) &&
   JSON.stringify(a?.tuning ?? null) === JSON.stringify(b?.tuning ?? null);
 
 /** 两份修改的地形(地形修改、草图、地形大事)不一样 */

@@ -424,6 +424,10 @@ export interface Place {
  *     −3 那一刻这一族已消亡 / −18 走不成(陆路走不到指定的那一州、推演挑没有可去的地方;region = 出发的州,没给 = −1);
  *     不许迁 b = −1 登记了 / −3 这一族已消亡(见 migration.ts)。民族键指不到就不记
  *   推一把发展:见 boost.ts(b = −1 生效了 / −3 那一年这国已亡 / −17 直接进时国都已在最后一个时代;n = 推了几州 × 16 + 直接进到第几个时代)
+ *   推演插件的现成动作(commandActs.ts):停战 / 称臣 / 断盟 / 废约 b = 国家 B,n = 办成了几样(0 = 没办成);放藩 b = 宗主(−1 不是藩属,−3 已亡);
+ *     撤中立地、建城、改民族 a = −1(建城 = 州的主人),region / settlement = 那州和它的城,b = −1 办了 / −2 没这州或没人住 / −21 不是中立地 /
+ *     −22 已有城 / −3 那一族已消亡 / −25 本来就是这一族,改民族的民族在 n;改朝换代 b = −1 / −3 / −12 没有王室 / −7 同一刻后下的保住王室护着;
+ *     分裂 b = 新国家(−3 已亡 / −23 没有能分出去的州 / −24 里面没有城),n = 分出去几州,region / settlement = 新国都所在州 / 新国都
  *   国家 A 的键指不到(新历史里没有这国 / 那一刻还没立国)就不记(立国、天灾除外:立国一定记;天灾只有饥荒选的那国指不到时不记)。
  * battle(人物与战役,wars.ts 的战役):每一仗都算过胜负,打下来的记 conquer,没打下来的(攻方败退、守方反攻没夺回)记一条 battle;
  *   攻方从哪种边打过去记在 Annal.via。不改归属,只是让编年史写得出"某某之战"。
@@ -1247,6 +1251,12 @@ export interface PlanetTempo {
   capNorm: number;
 }
 
+/** 改过地形的世界山海湖岛照着沿用的那一份地名(official.ts 的 nameRefOf):key = 起这份地名的那套设定的指纹 */
+export interface PlanetNames {
+  key: string;
+  ref: readonly import('./places').NameRef[];
+}
+
 /**
  * 推文明的底子:宜居度和州(index.ts 的 civBase;generateCiv 的头两步)。
  * 只跟地形(world)、文明种子、每州目标面积有关,和干预、拓荒、起源、地名风格、推演年数……都无关:
@@ -1318,6 +1328,8 @@ export interface CivParams {
    * 照原样打开的旧版本世界,按现在的生成器生成的"没改过的星球"不一定是它原来那一颗。不给 = 照着起;没改过地形的世界不看它
    */
   placeRef?: false;
+  /** 存下的照着沿用的地名(用地图插件长的世界存在 planet 那一块):指纹对得上这次的设定才用,对不上照常重长没改地形的星球 */
+  planetNames?: PlanetNames;
   /**
    * 这个世界的一套数(engine/knobs.ts):推演里各子系统"调参"那一段的数,只写和官方不一样的项(表 id → 项名 → 值;推演前先清理,
    * 认不出的表、项,值不合用的当没有)。不给 / 清理完是空的 = 官方(和没有这一项逐字节一样)。
@@ -1329,6 +1341,11 @@ export interface CivParams {
    * 带着代码,不跨线程传;接着推时要和 civ.simPlugins 记的插件一一对上,对不上从第 0 年重推
    */
   plugins?: readonly import('./engine/plugin').SimPlugin<import('./simRead').SimRead>[];
+  /**
+   * 世界用地图插件长的(World.mapPlugins)、改过地形时,重长没改地形的星球(扩张节拍、地名照着的那一颗)要用的地图插件,
+   * 要和世界记的一一对上。带着代码,不跨线程传
+   */
+  mapPlugins?: readonly import('../mapHooks').MapPlugin[];
   /** 推演插件计时(毫秒;单测换成假的):插件用时超了 engine/plugin.ts 的 PLUGIN_TIME 就停下。不给 = performance.now */
   pluginClock?: () => number;
 }

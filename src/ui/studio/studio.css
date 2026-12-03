@@ -860,6 +860,28 @@
   gap: 10px;
   margin-top: 16px;
 }
+.st-dlg-btns.three {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+/* 修改一张已经有文明的地图:说明换成一块灰底提示 */
+.nw-edit-note {
+  display: flex;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(118, 118, 128, 0.22);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink);
+}
+.nw-edit-note .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ink-2);
+}
+.nw-edit-note b {
+  font-weight: 600;
+}
 .st-dlg-btns button {
   height: 40px;
   border: 0;
@@ -1300,14 +1322,8 @@
   line-height: 1.45;
   color: var(--err);
 }
-.sk-body > .sk-params + .sb-row,
-.sk-body > .nw-years-note + .sb-row,
-.sk-body > .nw-years-note + .sk-params {
+.sk-body > .sk-params + .sb-row {
   border-top: 0.5px solid var(--line);
-}
-/* 推演到:数字写"10000 年",比别的宽 */
-.sk-pr[data-param='endYear'] > .pf {
-  width: 80px;
 }
 .sk-name {
   padding: 10px 12px 0;

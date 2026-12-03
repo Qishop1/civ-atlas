@@ -36,8 +36,8 @@ import { applyNoteOps, cleanNoteList, mergeNotes, sameNotes, type NoteOp } from 
 import { LOCAL_HEAD_MAX_BYTES, LOCAL_PART_MAX_BYTES, packValue, partBytes, sha256, unpackValue, type SnapshotPart } from './gen/snapshot';
 import { GENERATOR_VERSION } from './gen/edits';
 import { VAULT_DB, type RosterMarks } from './worldRoster';
-import type { SaveFile } from './gen/savefile';
-import { buildManifest, historyParts, knownPart, manifestBytes, opaqueParts, openWorldFile, packExtra, packKnown, packPluginLayer, packThumb, zipWorld, type PackedPart } from './gen/worldFile';
+import { worldKey, type SaveFile } from './gen/savefile';
+import { buildManifest, historyParts, manifestBytes, offeredPart, opaqueParts, openWorldFile, packExtra, packKnown, packPluginLayer, packThumb, zipWorld, type PackedPart } from './gen/worldFile';
 import {
   KNOWN_PARTS,
   PLUGIN_DATA_MAX_BYTES,
@@ -162,6 +162,10 @@ export interface WorldState extends RosterMarks {
   checked?: string;
   /** 打开时发现这一份修订的块坏了(修订号):下一次存完整的内容时块全部重写 */
   corrupt?: number;
+  /** 要按配方重推,但本机没有世界记的那一版推演插件(插件编号):不重推,照原样留着,装上了再推 */
+  simWait?: string[];
+  /** 要按配方重算,但网站关了插件、它用了推演或地图插件(插件编号):不算,照原样留着,插件开回来再算 */
+  pluginsOff?: string[];
   /** 放进来时校验没过的 author 块(指纹):字节留着,不当正文读 */
   authorSkip?: string;
   /** 只有 SIZES_ROW 这一行有:块的键 → 压缩后的字节数 */
@@ -198,6 +202,18 @@ export interface CommitRequest {
   thumb?: Uint8Array | null;
   /** 不给 = made */
   source?: RevisionSource;
+  /** 给了 parts 才看:这份历史用的推演插件(按出手的先后),清单里原来记的推演插件换成这几条(空 = 没用);不给 = 不知道,照上一份 */
+  simPlugins?: WorldPlugin[];
+  /**
+   * 给了 parts 才看:这张地图用的地图插件(按出手的先后),清单里原来记的地图插件、它们的图层块换成这几条和 parts 里带的图层块
+   * (空 = 没用);不给 = 不知道,照上一份
+   */
+  mapPlugins?: WorldPlugin[];
+  /**
+   * 给了 mapPlugins 才看,只管还没有修订的世界:地图照原样用的是这个世界(编号)存着的那张(本机没装那几个地图插件,parts 里没有它们出的图层)。
+   * 它最新一份修订用的地图插件和地图的配方都一样时,它的地图插件图层块、星球参照(这次没带的)照原样带过来,块按内容存,不另写字节
+   */
+  mapsFrom?: string;
 }
 
 export type CommitResult =
@@ -232,6 +248,10 @@ export interface WorldPartsOffer {
   readers?: WorldReaders;
   /** 地图留着的世界:地图那一块照原样留着,结构版本也照它原来的;不给 = 现在的 */
   schemas?: Readonly<Record<string, number>>;
+  /** 这份历史用的推演插件(世界清单里记的那几条,空 = 没用);历史是读存着的、线程不知道 = 不给 */
+  plugins?: WorldPlugin[];
+  /** 这张地图用的地图插件(世界清单里记的那几条,空 = 没用),parts 里带着它们出的图层块;地图是读存着的、线程不知道 = 不给 */
+  mapPlugins?: WorldPlugin[];
 }
 
 // ---------------------------------------------------------------------------
@@ -501,9 +521,22 @@ function sameManifest(a: WorldManifest, b: WorldManifest): boolean {
   return norm(a) === norm(b);
 }
 
+/**
+ * 新的一份修订清单里记的插件:带着完整内容、说了用哪些推演插件的,推演插件跟着历史换成这次的那几条;
+ * 说了用哪些地图插件的,地图插件跟着地图换;别的照上一份
+ */
+function pluginsFor(req: CommitRequest, prev: WorldManifest | null): WorldPlugin[] {
+  const had = prev?.plugins ?? [];
+  if (!req.parts || (!req.simPlugins && !req.mapPlugins)) return [...had];
+  const sims = req.simPlugins?.map((p) => ({ ...p, role: 'sim' }));
+  const maps = req.mapPlugins?.map((p) => ({ ...p, role: 'map' }));
+  const fresh = [...(maps ?? []), ...(sims ?? [])];
+  return [...had.filter((p) => !(sims && p.role === 'sim') && !(maps && p.role === 'map') && !fresh.some((s) => s.id === p.id)), ...fresh];
+}
+
 /** 请求里这次带来的几块打包 */
 async function packGiven(req: CommitRequest) {
-  const incoming = (req.parts ?? []).map((p) => knownPart(p, req.schemas?.[p.name]));
+  const incoming = (req.parts ?? []).map((p) => offeredPart(p, req.schemas?.[p.name]));
   const author = req.author === undefined ? undefined : req.author?.notes.length ? await packKnown('author', req.author) : null;
   let thumb: PackedPart | null | undefined;
   if (req.thumb) {
@@ -517,6 +550,36 @@ async function packGiven(req: CommitRequest) {
   return { incoming, author, thumb, given: [...incoming, ...(author ? [author] : []), ...(thumb ? [thumb] : [])] };
 }
 
+/**
+ * 换了一段历史(civ 块变了)时,工具插件存的按州图层是照旧历史算的:交回它们的块名,新修订里不留。
+ * 历史没变、没有这种块的交回空;读不出来的块不管(照旧留着,读世界时自会跳过)
+ */
+async function staleRegionLayers(id: string, n: number, prev: WorldManifest, incoming: readonly PackedPart[]): Promise<string[]> {
+  const civ = incoming.find((p) => p.info.name === 'civ');
+  const old = prev.parts.find((p) => p.name === 'civ');
+  if (!civ || !old || civ.info.sum === old.sum) return [];
+  const all = prev.parts.map((p) => p.name);
+  const keep = new Set([...historyParts(all), ...opaqueParts(prev.parts)]);
+  const names = all.filter((x) => x.startsWith(PLUGIN_LAYER_PREFIX) && !keep.has(x));
+  if (!names.length) return [];
+  const got = await readRevision(id, n, names, names);
+  const out: string[] = [];
+  for (const p of got?.parts ?? []) {
+    try {
+      const v = unpackValue(await partBytes(p.info as Pick<SnapshotPart, 'name' | 'bytes' | 'sum' | 'zip'>, new Uint8Array(p.data), PLUGIN_LAYER_MAX_BYTES)) as { unit?: unknown } | null;
+      if (v?.unit === 'region') out.push(p.info.name);
+    } catch {
+      // 读不出来的照旧留着
+    }
+  }
+  return out;
+}
+
+/** 拿掉了按州图层(stale)以后,世界里一块都不剩的工具插件,清单里的记录跟着去掉 */
+function toolsLeft(plugins: WorldPlugin[], stale: readonly string[], parts: readonly WorldPartInfo[]): WorldPlugin[] {
+  return plugins.filter((p) => p.role !== 'tool' || !stale.some((x) => pluginLayerOf(x)?.[0] === p.id) || parts.some((x) => x.by === p.id));
+}
+
 /** 新的一份修订有哪几块:上一份的,换上这次带来的 */
 function partsAfter(req: CommitRequest, prev: WorldManifest | null, incoming: readonly PackedPart[], author: PackedPart | null | undefined, thumb: PackedPart | null | undefined): Map<string, WorldPartInfo> {
   const infos = new Map<string, WorldPartInfo>((prev?.parts ?? []).map((p) => [p.name, p]));
@@ -524,7 +587,20 @@ function partsAfter(req: CommitRequest, prev: WorldManifest | null, incoming: re
     // 一次完整的结果:看世界的几块整个换掉(这次没有地形大事,上一次的 eras 就不算了);推演插件的状态、图层跟着历史,上一份的不留
     for (const n of VIEW_PARTS) infos.delete(n);
     for (const n of historyParts(infos.keys())) infos.delete(n);
+    // 说了用哪些地图插件的:地图换了,原来那几个地图插件存的图层、星球参照不留
+    if (req.mapPlugins) {
+      const maps = new Set([...(prev?.plugins ?? []).filter((p) => p.role === 'map'), ...req.mapPlugins].map((p) => p.id));
+      for (const n of [...infos.keys()]) if (maps.has(pluginLayerOf(n)?.[0] ?? '')) infos.delete(n);
+      infos.delete('planet');
+    }
     for (const p of incoming) infos.set(p.info.name, p.info);
+    // 图层块超了上限:这次带来的从后往前不存(工具插件存的留着)
+    let over = [...infos.keys()].filter((n) => n.startsWith(PLUGIN_LAYER_PREFIX)).length - PLUGIN_LAYERS_MAX;
+    for (let i = incoming.length - 1; i >= 0 && over > 0; i--) {
+      if (!pluginLayerOf(incoming[i].info.name)) continue;
+      infos.delete(incoming[i].info.name);
+      over--;
+    }
   }
   if (author !== undefined) {
     if (author) infos.set('author', author.info);
@@ -535,6 +611,24 @@ function partsAfter(req: CommitRequest, prev: WorldManifest | null, incoming: re
     else infos.delete('thumb');
   }
   return infos;
+}
+
+/** 地图那一块按什么长的(参数、地形修改、草图、地形大事):一样 = 同一张地图、同几段地形 */
+const mapRecipe = (s: SaveFile) => JSON.stringify([worldKey(s.params), s.edits.terrain ?? [], s.edits.sketch ?? null, s.edits.upheavals ?? []]);
+
+/**
+ * 照原样用别的世界那张地图的(CommitRequest.mapsFrom):那个世界最新一份修订里这几个地图插件出的图层块、星球参照,infos 里还没有、块还在的。
+ * 它用的地图插件、地图的配方对不上 = 空
+ */
+async function carriedMapParts(req: CommitRequest, infos: ReadonlyMap<string, WorldPartInfo>): Promise<WorldPartInfo[]> {
+  const head = chainOf(await rowsOf(req.mapsFrom!)).at(-1);
+  const from = head ? manifestOf(head) : null;
+  const keys = (ps: readonly WorldPlugin[]) => JSON.stringify(ps.map((p) => [p.id, p.sum, Object.entries(p.params ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))]));
+  if (!from || keys((from.plugins ?? []).filter((p) => p.role === 'map')) !== keys(req.mapPlugins ?? []) || mapRecipe(from.recipe) !== mapRecipe(req.recipe)) return [];
+  const ids = new Set(req.mapPlugins!.map((p) => p.id));
+  const want = from.parts.filter((p) => !infos.has(p.name) && (p.name === 'planet' || ids.has(pluginLayerOf(p.name)?.[0] ?? '')));
+  const have = await existing(want.map(partKey));
+  return want.filter((p) => have.has(partKey(p)));
 }
 
 /**
@@ -563,7 +657,12 @@ export async function commitWorld(req: CommitRequest): Promise<CommitResult> {
       }
       // 清单读不懂的(坏了):当没有上一份,带着完整内容来的照样写得进去
       const prev = base ? manifestOf(base) : null;
-      const infos = partsAfter(req, prev, incoming, author, thumb);
+      // 照原样用别的世界那张地图的,只有头一份照它带;已经有修订的,地图插件的记录、图层照上一份
+      const r = base && req.mapsFrom ? { ...req, mapPlugins: undefined, mapsFrom: undefined } : req;
+      const infos = partsAfter(r, prev, incoming, author, thumb);
+      if (r.mapsFrom && r.parts && r.mapPlugins?.length) for (const p of await carriedMapParts(r, infos)) infos.set(p.name, p);
+      const stale = base && prev ? await staleRegionLayers(req.id, base.n, prev, incoming) : [];
+      for (const name of stale) infos.delete(name);
       // 没给作者内容 = 沿用。notes 表里等着的并进来;块坏了要重写时,坏的这一块不留(读不出来,留着存不成文件)
       const fold = source !== 'archive' && req.author === undefined ? await foldedAuthor(req.id, infos, rewrite) : null;
       if (fold?.packed) infos.set('author', fold.packed.info);
@@ -572,7 +671,7 @@ export async function commitWorld(req: CommitRequest): Promise<CommitResult> {
       const made = (req.parts ? req.made : prev?.made) ?? null;
       const readers = (req.parts ? req.readers : prev?.readers) ?? null;
       if (!made || !readers) throw new VaultError('failed', '存世界没给版本');
-      const plugins: WorldPlugin[] = prev?.plugins ?? [];
+      const plugins = toolsLeft(pluginsFor(r, prev), stale, parts);
       const n = maxN + 1;
       const parent = base ? await sha256(new TextEncoder().encode(base.text)) : undefined;
       // 清单里认不出的字段(以后的版本写的)原样带着
@@ -648,6 +747,9 @@ export async function draftFile(req: CommitRequest): Promise<DraftedFile | null>
     if (!req.parts && (!base || base.recipeKey !== req.recipeKey || base.generator !== req.recipe.generator)) return null;
     const prev = base ? manifestOf(base) : null;
     const infos = partsAfter(req, prev, incoming, author, thumb);
+    // 和存的时候一样:换了历史,按州的工具插件图层不带
+    const stale = base && prev ? await staleRegionLayers(req.id, base.n, prev, incoming).catch(() => []) : [];
+    for (const name of stale) infos.delete(name);
     // 和存的时候一样:notes 表里等着的并进来(这里只读,那一行不动)。上次发现块坏了的,坏的 author 块不带
     const damaged = !shut && (await stateOf(req.id).catch(() => null))?.corrupt !== undefined;
     const fold = !shut && req.author === undefined ? await foldedAuthor(req.id, infos, damaged) : null;
@@ -659,9 +761,9 @@ export async function draftFile(req: CommitRequest): Promise<DraftedFile | null>
     if (!made || !readers) throw new VaultError('failed', '存世界没给版本');
     const n = (rows.at(-1)?.n ?? 0) + 1;
     const parent = base ? await sha256(new TextEncoder().encode(base.text)) : undefined;
-    const manifest: WorldManifest = { ...(prev ?? {}), ...buildManifest({ id: req.id, title: req.recipe.title, made, readers, recipe: req.recipe, plugins: prev?.plugins ?? [], revision: { n, ...(parent ? { parent } : {}) } }, parts) };
+    const manifest: WorldManifest = { ...(prev ?? {}), ...buildManifest({ id: req.id, title: req.recipe.title, made, readers, recipe: req.recipe, plugins: toolsLeft(pluginsFor(req, prev), stale, parts), revision: { n, ...(parent ? { parent } : {}) } }, parts) };
     if (!req.recipe.title) delete manifest.title;
-    const same = !!base && !!prev && !req.parts && sameManifest(prev, manifest);
+    const same =!!base && !!prev && !req.parts && sameManifest(prev, manifest);
     const text = same ? new TextEncoder().encode(base.text) : manifestBytes(manifest);
     parseManifest(text, { readers: { ...readers } });
     const data: { info: WorldPartInfo; data: Uint8Array | ArrayBuffer | Blob }[] = [];
@@ -954,7 +1056,7 @@ export async function changePluginData(id: string, plugin: WorldPlugin, data: { 
 // ---------------------------------------------------------------------------
 // 插件存进世界的图层
 
-/** 存在世界里的一个工具插件的图层:块名、哪个插件、图层编号(块名里那一段)、内容、清单里记的这个插件(没记 = null) */
+/** 存在世界里的一个工具插件、地图插件的图层:块名、哪个插件、图层编号(块名里那一段)、内容、清单里记的这个插件(没记 = null) */
 export interface PluginLayerRead {
   name: string;
   by: string;
@@ -964,10 +1066,10 @@ export interface PluginLayerRead {
 }
 
 /**
- * 这个世界最新修订里存着的工具插件的图层(按清单里的先后;cells = 地图有几个地块)。
- * 跟着历史走的(推演插件的)不在这里;读不出来、核对不过、结构比软件新的跳过
+ * 这个世界最新修订里存着的工具插件的图层(按清单里的先后;cells = 地图有几个地块,history = 历史的州数和推到哪年,
+ * 不给就不读按州的)。跟着历史走的(推演插件的)不在这里;读不出来、核对不过、结构比软件新的跳过
  */
-export async function readPluginLayers(id: string, cells: number): Promise<PluginLayerRead[]> {
+export async function readPluginLayers(id: string, cells: number, history?: { regions: number; endYear: number }): Promise<PluginLayerRead[]> {
   try {
     const head = await readRevision(id, undefined, []);
     if (!head) return [];
@@ -982,9 +1084,13 @@ export async function readPluginLayers(id: string, cells: number): Promise<Plugi
       if (!ids) continue;
       try {
         const v = unpackValue(await partBytes(p.info as Pick<SnapshotPart, 'name' | 'bytes' | 'sum' | 'zip'>, new Uint8Array(p.data), PLUGIN_LAYER_MAX_BYTES));
-        validatePluginLayer(v, { cells, regions: 0 }, `插件图层 ${p.info.name}`);
-        if (v.unit !== 'cell' || v.years !== undefined) continue;
-        out.push({ name: p.info.name, by: ids[0], layer: ids[1], data: v, plugin: head.manifest.plugins.find((x) => x.id === ids[0]) ?? null });
+        const byRegion = (v as { unit?: unknown } | null)?.unit === 'region';
+        if (byRegion && !history) continue;
+        validatePluginLayer(v, byRegion ? { cells, ...history! } : { cells, regions: 0 }, `插件图层 ${p.info.name}`);
+        const plugin = head.manifest.plugins.find((x) => x.id === ids[0]) ?? null;
+        // 带年份的地块图层只列地图插件的(有地形大事时一段一份,长地图时存的,不在这里拿掉再放回去);别处写的先不列
+        if (byRegion ? v.years === undefined : v.years !== undefined && plugin?.role !== 'map') continue;
+        out.push({ name: p.info.name, by: ids[0], layer: ids[1], data: v, plugin });
       } catch (e) {
         if (asWorldFileError(e).kind === 'memory') throw e;
       }
@@ -995,8 +1101,8 @@ export async function readPluginLayers(id: string, cells: number): Promise<Plugi
   }
 }
 
-/** 存插件图层:many = 这个世界存的插件图层已经满了(PLUGIN_LAYERS_MAX),什么都没写 */
-export type PluginLayerWrote = PluginDataWrote | { status: 'many' };
+/** 存插件图层:many = 这个世界存的插件图层已经满了(PLUGIN_LAYERS_MAX),什么都没写;存了的 size = 这一块压缩后多少字节 */
+export type PluginLayerWrote = Exclude<PluginDataWrote, { status: 'saved' }> | { status: 'saved'; n: number; size?: number } | { status: 'many' };
 
 /**
  * 换掉(data = null:拿掉)这个世界里存着的一个工具插件的图层(块名 layer.<插件编号>.<图层编号>),写一份新修订,别的块、配方都照上一份;
@@ -1006,8 +1112,9 @@ export async function changePluginLayer(id: string, plugin: WorldPlugin, layerId
   try {
     const name = pluginLayerPart(plugin.id, layerId);
     if (data) {
-      validatePluginLayer(data, { cells: data.values.length, regions: 0 }, `插件图层 ${name}`);
-      if (data.unit !== 'cell' || data.years !== undefined) throw new VaultError('failed', '工具插件的图层只能按地块、只有一份');
+      const frames = data.years?.length ?? 1;
+      validatePluginLayer(data, { cells: data.values.length, regions: data.values.length / frames }, `插件图层 ${name}`);
+      if (data.unit === 'cell' ? data.years !== undefined : data.years === undefined) throw new VaultError('failed', '工具插件的图层要么按地块一份,要么按州带年份');
     }
     const packed = data ? await packPluginLayer(plugin.id, layerId, data) : null;
     for (let tries = 0; tries < COMMIT_TRIES; tries++) {
@@ -1032,7 +1139,7 @@ export async function changePluginLayer(id: string, plugin: WorldPlugin, layerId
       parseManifest(text, { readers: { ...prev.readers } });
       if (packed && !(await existing([partKey(packed.info)])).size) await storePart(packed);
       const row: RevisionRow = { id, n, text: new TextDecoder().decode(text), keys: [...new Set(parts.map(partKey))], content: contentOf(parts), recipeKey: base.recipeKey, generator: base.generator, source: 'made', at: Date.now() };
-      if ((await publish(row, maxN)) === 'ok') return { status: 'saved', n };
+      if ((await publish(row, maxN)) === 'ok') return packed ? { status: 'saved', n, size: packed.data.byteLength } : { status: 'saved', n };
     }
     throw new VaultError('corrupt', '写清单时块总是不全');
   } catch (e) {
@@ -1130,6 +1237,28 @@ export async function worldPluginsOf(id: string): Promise<Pick<WorldManifest, 'p
   const last = chainOf(await rowsOf(id)).at(-1);
   const m = last ? manifestOf(last) : null;
   return m ? { plugins: m.plugins, parts: m.parts } : null;
+}
+
+/**
+ * 复制一个世界:from 最新的修订原样成为 to 的第一份修订(块不动、插件记录和插件存的数据、图层都在),清单里的配方照原来的、只换名字。
+ * from 没有修订、to 已经有修订(别的标签页抢先转了) = false
+ */
+export async function copyRevision(from: string, to: string, title: string | undefined): Promise<boolean> {
+  try {
+    const base = chainOf(await rowsOf(from)).at(-1);
+    const prev = base ? manifestOf(base) : null;
+    if (!base || !prev) return false;
+    const named = title === undefined ? {} : { title };
+    const manifest: WorldManifest = { ...prev, id: to, ...(prev.title !== undefined ? named : {}), recipe: { ...prev.recipe, ...named }, revision: { n: 1 } };
+    const text = manifestBytes(manifest);
+    parseManifest(text, { readers: { ...prev.readers } });
+    const row: RevisionRow = { id: to, n: 1, text: new TextDecoder().decode(text), keys: [...base.keys], content: base.content, recipeKey: base.recipeKey, generator: base.generator, source: 'made', at: Date.now() };
+    const out = await publish(row, 0);
+    if (out === 'missing') throw new VaultError('corrupt', '写清单时块不全');
+    return out === 'ok';
+  } catch (e) {
+    throw asVaultError(e);
+  }
 }
 
 /** 一个世界最新的修订里只当字节留着的块(gen/worldFile.ts 的 opaqueParts):有就不能公开分享、投稿;没有修订、清单读不懂 = 没有 */
@@ -1462,5 +1591,5 @@ export async function rosterCopy(id: string): Promise<{ recipe: SaveFile; thumb:
 }
 
 /** 主线程通过后台线程调的几样(worldVaultWorker.ts、ui/worldStore.ts) */
-export const vaultOps = { commitWorld, draftFile, adoptFile, latestOf, revisionsOf, readRevision, revisionFile, zipBlobs, sweepParts, spaceOf, spaceBoard, fullStates, purgeWorld, clearVault, stateOf, patchState, patchStates, rosterOf, rosterCopy, readAuthor, changeAuthor, readPluginData, changePluginData, readPluginLayers, changePluginLayer, worldPluginsOf, opaquePartsOf };
+export const vaultOps = { commitWorld, draftFile, adoptFile, latestOf, revisionsOf, readRevision, revisionFile, zipBlobs, sweepParts, spaceOf, spaceBoard, fullStates, purgeWorld, clearVault, stateOf, patchState, patchStates, rosterOf, rosterCopy, readAuthor, changeAuthor, readPluginData, changePluginData, readPluginLayers, changePluginLayer, worldPluginsOf, copyRevision, opaquePartsOf };
 export type VaultOps = typeof vaultOps;

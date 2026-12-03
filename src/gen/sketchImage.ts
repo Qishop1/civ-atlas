@@ -54,11 +54,11 @@ const MIN_LAND_PIECE = 12;
  * 缩小、找线、转颜色。透明的地方当白纸。
  * 线在原图上找(细的铅笔线缩小以后就淡得看不出了):max(R, G, B) 比周围 7 × 7 里最亮的暗 LINE_DROP 以上的像素,缩小后它落在哪一格,那一格就算线
  */
-export function preparePicture(px: Pixels): Picture {
+export function preparePicture(px: Pixels, maxW = PICTURE_W): Picture {
   const W = Math.max(1, Math.floor(px.width));
   const H = Math.max(1, Math.floor(px.height));
   const d = px.data;
-  const w = Math.min(W, PICTURE_W);
+  const w = Math.min(W, maxW);
   const h = Math.max(1, Math.round((H * w) / W));
   const xs = new Int32Array(W);
   for (let x = 0; x < W; x++) xs[x] = Math.min(w - 1, Math.floor((x * w) / W));
@@ -381,6 +381,8 @@ export interface LevelOptions {
   dark?: boolean;
   /** 高低也照图:海平面往上按亮度分成陆地 / 丘陵 / 山地低中高,海平面往下一点是浅海;不给 = 只分海陆 */
   heights?: boolean;
+  /** 不先糊(照图原样认细图:糊了窄水道会被吃掉一圈) */
+  sharp?: boolean;
 }
 
 /** 高低也照图时,(灰度 − 海平面) / (255 − 海平面) 不到这几个数的依次是陆地、丘陵、山地低、山地中,其余是山地高 */
@@ -389,15 +391,21 @@ const HEIGHT_STEPS = [0.22, 0.36, 0.5, 0.65];
 const SHELF_FROM = 0.8;
 
 /** 认图前的灰度:3 × 3 糊一下(去掉零星的噪点);dark 时亮暗反过来 */
-function levelGray(pic: Picture, dark?: boolean): Float32Array {
+export function levelGray(pic: Picture, dark?: boolean): Float32Array {
   const g = boxBlur(pic.gray, pic.w, pic.h, 1);
+  if (dark) for (let i = 0; i < g.length; i++) g[i] = 255 - g[i];
+  return g;
+}
+
+function sharpGray(pic: Picture, dark?: boolean): Float32Array {
+  const g = pic.gray.slice();
   if (dark) for (let i = 0; i < g.length; i++) g[i] = 255 - g[i];
   return g;
 }
 
 /** 「按深浅」:返回每格的草图值 */
 export function levelsFrom(pic: Picture, o: LevelOptions): Uint8Array {
-  const g = levelGray(pic, o.dark);
+  const g = o.sharp ? sharpGray(pic, o.dark) : levelGray(pic, o.dark);
   const t = clamp(o.sea, 1, 254);
   const out = new Uint8Array(g.length);
   for (let i = 0; i < g.length; i++) {

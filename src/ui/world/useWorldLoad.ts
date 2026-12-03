@@ -60,7 +60,7 @@ import { layerParts } from '../mapLayers';
 import { publishMapCenter, requestMapCenter } from '../mapWrap';
 import { resetMarkUi } from '../markStore';
 import { showMapInWorlds } from '../MyWorlds';
-import { getNav, isNavState, navAdopt, navReplace, navTo, navUrl, startNav, type NavHooks, type NavInfo } from '../nav';
+import { getNav, isNavState, navAdopt, navReplace, navTo, navUrl, startNav, type NavHooks, type NavInfo, type NavWork } from '../nav';
 import { getNewView } from '../newViewStore';
 import { OLD_SITE, OWN_KEY, oldSiteFor, oldSiteNote, openInLatest, openOriginal, plainSave } from '../oldSite';
 import { KEPT_DEVICE, KEPT_DEVICE_FULL, KEPT_FILE, KEPT_LINK, READ_BACK, READ_TROUBLE, fileTrouble, newerNotice, openFailed } from '../openTrouble';
@@ -70,11 +70,12 @@ import { setWorldSheet } from '../panelStore';
 import { decodePresetHash, isPresetHash, type PresetLinkResult } from '../presetLink';
 import { openRulesHash, openRulesText } from '../rules/sheetStore';
 import { pickSharedPreset } from '../presetStore';
-import { GLOBE_READY, isCurved, isGraticuleStep, isMapProjection, setContourKind, setGraticule, setGraticuleStep, setProjection, type MapProjection } from '../projection';
+import { GLOBE_READY, getContourKind, getGraticuleLines, isCurved, isGraticuleStep, isMapProjection, setContourKind, setGraticule, setGraticuleStep, setProjection, type MapProjection } from '../projection';
 import { recipeChanges, recipeKey, recipeOfSave } from '../../gen/snapshot';
+import { shapesWorld } from '../../gen/worldFormat';
 import { endLoadWatch, noteOpenTrouble, openGuardReady, openingClear, openingShown, openingStart, vaultAllowed, watchLoad } from '../openGuard';
 import { frozenResult, resultHeads } from '../resultStore';
-import { keptMapHere, settleKeptWorld } from '../worldStore';
+import { keptMapHere, settleKeptWorld, vaultCall } from '../worldStore';
 import { fullOverview } from '../fullWorldView';
 import { sizeText } from '../sizeWords';
 import { attachWorld, briefError, briefWarning, currentOriginal, currentWorld, deleteWorld, detachWorld, dropPendingEdits, flushThumb, importSave, isStored, loadWorld, markFromFile, markOpened, newWorldId, notify, persistent, sameOrigin, setWorldStats, storageFullWhy, storedCount } from '../saveStore';
@@ -111,6 +112,13 @@ import {
   type Target,
   type WallView,
 } from './worldTarget';
+import { simNowFor } from './simNow';
+import { writeProjectionUrl } from './pageUrl';
+import { getMapNow, mapFilesNow, mapNowFor, mapsOff, rememberedMaps } from './mapNow';
+import { forgetSimError } from '../sim/simClient';
+
+/** 这次打开网页里已经照记着的取回过地图插件的新建中的世界(取回过就不再取,免得取不回时一直重来) */
+const mapsRestored = new Set<string>();
 
 /**
  * 新建中的世界让生成线程顺手画好的写实像素层(见 worker.ts 的 paint):新建界面的星球贴的是卫星画法 sat 那一种
@@ -162,9 +170,23 @@ function oldStored(t: Target): SaveFile | null {
   return save && save.generator < GENERATOR_VERSION ? save : null;
 }
 
+/**
+ * 以它为底稿新建、本机长不了那几个地图插件:底稿那个世界怎么读(交给线程,手上没有它就先读它钉住,照原样放它的地图)。
+ * 不在我的世界里、更旧的版本算的、地图留着的 = null
+ */
+async function baseLoad(baseId: string, id: number): Promise<LoadRequest | null> {
+  const w = loadWorld(baseId);
+  if (!w || w.draft || w.map || w.save.generator !== GENERATOR_VERSION || keptMapOf(w.save.edits)) return null;
+  const e = w.save.edits;
+  const maps = mapFilesNow();
+  return { type: 'load', id, params: w.save.params, scale: 1, vault: { id: baseId, recipe: await recipeKey(recipeOfSave(w.save)), generator: w.save.generator }, terrain: [...e.terrain], sketch: e.sketch, ...upsOpt(e.upheavals), ...(maps ? { mapPlugins: maps } : {}) };
+}
+
 /** 提示条的来源:上次有改动没推完、世界打不开。换世界时收起(提示条上的按钮是冲着那个世界的) */
 const PENDING_TOAST = 'pending-edit';
 const TROUBLE_TOAST = 'open-trouble';
+/** 新建中的世界再打开时,记着的地图插件有用不了的 */
+const MAPS_LOST_TOAST = 'map-lost';
 
 /** 这件事最多等这么久(毫秒),等不到 = fallback:读新路之前的几步卡住了也不能挡着打开世界 */
 function atMost<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
@@ -180,7 +202,9 @@ function genOfText(text: string): number | null {
 /** 浏览器后退记的这一步是哪个画面(nav.ts):我的世界 / 新建(哪颗星球)/ 某个世界 */
 function navInfo(stage: Stage, t: Target | null | undefined): NavInfo {
   if (stage === 'home' || !t) return { page: 'home' };
-  return stage === 'draft' ? { page: 'draft', id: t.id, seed: t.params.seed, title: t.title } : { page: 'world', id: t.id, title: t.title };
+  if (stage === 'draft') return { page: 'draft', id: t.id, seed: t.params.seed, title: t.title };
+  // 作品墙上的世界作品、还没另存:这一步记成作品打开以后的世界(刷新时直接进世界,不先开介绍窗)
+  return { page: 'world', id: t.id, title: t.title, ...(t.kind === 'visit' && t.gallery ? { work: 'world' as const } : {}) };
 }
 
 /** 网址里的看法(画风、图层、投影、中央经线、经纬网、等值线):不算一步,按后退 / 前进时照现在的(nav.ts 的 url) */
@@ -201,7 +225,7 @@ export interface LoadLater {
   /** 回我的世界 */
   showHome: () => void;
   /** 打开作品墙上的一个作品(打开网页时,网址是作品的) */
-  openWork: (id: string) => void;
+  openWork: (id: string, enter?: NavWork) => void;
   /** 分享链接带着"这一刻":App 记下要停到的那一刻(画面出来、重推完以后停过去) */
   holdMoment: (id: string, moment: SaveMoment) => void;
   showHomeRef: Ref<() => void>;
@@ -255,6 +279,25 @@ export function useWorldLoad(deps: WorldLoadDeps) {
   /** 按 t 的参数、地形修改生成世界;生成完(readyRef)套上 t 的修改 */
   const generate = useCallback(
     (t: Target) => {
+      // 新建中的世界选过地图插件(不进世界仓库,记在浏览器里):先照记着的取回插件,再长
+      const kept = t.kind === 'draft' && !t.fullCiv && getMapNow()?.id !== t.id && !mapsRestored.has(t.id) ? rememberedMaps(t.id) : null;
+      if (kept) {
+        mapsRestored.add(t.id);
+        targetRef.current = t;
+        setProgress({ stage: '准备', pct: 0, seed: t.params.seed });
+        void import('../plugins/mapWorld')
+          .then((m) => m.restoreMaps(t.id, kept, () => targetRef.current === t, t.base?.id))
+          .catch(() => [] as string[])
+          .then((lost) => {
+            if (targetRef.current !== t) return;
+            // 发出生成请求时会收起地图插件出错的那一条:这一条在那之后再出
+            generate(t);
+            const names = lost.map((n) => `「${n}」`).join('');
+            const line = pluginsUiOn() ? `${names}没装了，或者被网站停用了，地图照剩下的长` : `网站暂时关了插件，${names}现在不跑，地图先照不带${lost.length > 1 ? '它们' : '它'}的长`;
+            if (lost.length) showToast({ id: MAPS_LOST_TOAST, kind: 'warn', text: '有地图插件用不了了', more: [line], dismissible: true, ttl: 0 });
+          });
+        return;
+      }
       // 原来那个世界等着截的缩略图(编辑地形停笔没多久)先截下来,换走以后就截不到了
       flushThumb();
       targetRef.current = t;
@@ -283,12 +326,16 @@ export function useWorldLoad(deps: WorldLoadDeps) {
       civNames.current = t.edits.nameMix;
       // 推演年数同样直接带着(新建中的世界先推 3000 年)
       civYears.current = yearsFor(t.kind === 'draft' && !t.fullCiv, t.edits);
+      // 照故事找的世界不带推演插件(找的时候没带)
+      simNowFor(t.fullCiv ? null : t.id);
+      mapNowFor(t.fullCiv ? null : t.id);
+      forgetSimError();
       civSetup.current = setupFor(t.kind === 'draft' && !t.fullCiv, t.edits);
       storyAfterYears.current = null;
       // 新建的世界能编辑地形:线程留着整张主图,第一笔就能只重铺变了的那块。
       // 新建界面先看的是地图(星球),推几千年的历史比生成地形、铺像素慢:地图先交、先换上,历史随后(mapFirst);
       // 写实画风的整张像素层也让线程画好随地图交来(paint),换上之前主线程不用自己再分小步画
-      const req: WorkerRequest = { type: 'generate', id, params: p, scale: 1, terrain: [...terrain], sketch: t.edits.sketch, ...namesOpt(t.edits.nameMix), ...yearsOpt(civYears.current), ...setupOpt(civSetup.current), ...(t.kind === 'draft' ? { keep: true, mapFirst: true as const, paint: paintLooks(drawKey.current, mapViewRef.current.sat) } : {}), renames: t.edits.names, characters: t.edits.characters };
+      let req: Extract<WorkerRequest, { type: 'generate' }> = { type: 'generate', id, params: p, scale: 1, terrain: [...terrain], sketch: t.edits.sketch, ...namesOpt(t.edits.nameMix), ...yearsOpt(civYears.current), ...setupOpt(civSetup.current), ...(t.kind === 'draft' ? { keep: true, mapFirst: true as const, paint: paintLooks(drawKey.current, mapViewRef.current.sat) } : {}), renames: t.edits.names, characters: t.edits.characters };
       mapFirst.current = null;
       setMapEarly(false);
       frozenLoad.current = null;
@@ -300,6 +347,7 @@ export function useWorldLoad(deps: WorldLoadDeps) {
       openingClear();
       clearToast(PENDING_TOAST);
       clearToast(TROUBLE_TOAST);
+      clearToast(MAPS_LOST_TOAST);
       /** 读存下的内容打开。这份内容就是带着 edits 里的干预、地形大事(逐年推演的:推到"现在")推出来的:套上以后不用重推 */
       const sendLoad = (src: Pick<LoadRequest, 'parts' | 'vault' | 'original'>, gen: number, back: LoadBack) => {
         frozenLoad.current = { id: t.id, gen };
@@ -383,15 +431,21 @@ export function useWorldLoad(deps: WorldLoadDeps) {
       const byRecipe = () => {
         if (keptMapOf(t.edits)) return keptOpen();
         genReq.current = null;
-        send(req);
+        if (!(t.kind === 'draft' && t.base && mapsOff(t.id))) return send(req);
+        void baseLoad(t.base.id, id)
+          .catch(() => null)
+          .then((base) => id === reqId.current && send(base ? { ...req, base } : req));
       };
       /** 旧路:旧版本建的世界,浏览器里有它那一版的原件就照原样打开(不重新生成);没有才按现在的规则生成。vaultBad = 新路是读坏了才退回来的 */
       const byOriginal = (vaultBad: boolean) => {
         const save = oldStored(t);
         if (!save) return byRecipe();
         genReq.current = req;
-        void frozenResult(t.id, save).then((r) => {
+        const used = atMost(vaultCall('worldPluginsOf', [t.id]).catch(() => null), 2000, null);
+        void Promise.all([frozenResult(t.id, save), used]).then(([found, u]) => {
           if (id !== reqId.current) return;
+          // 原件不记插件:用了推演、地图插件的世界存着的那份可能是不带插件长的
+          const r = found && found !== 'broken' && u?.plugins.some(shapesWorld) ? 'broken' : found;
           if (!r || r === 'broken') {
             if (r || vaultBad) frozenBroken.current = t.id;
             return byRecipe();
@@ -424,12 +478,27 @@ export function useWorldLoad(deps: WorldLoadDeps) {
         const fail: LoadBack = rd ? (why) => (why === 'newer' ? newerBack() : generate({ ...rd.draft, noVault: true, vaultBad: true })) : vaultBack;
         void (async () => {
           await openGuardReady();
-          if (!vaultAllowed(t.id)) throw new Error('这个世界这一版不走新路');
           const recipe = await recipeKey(recipeOfSave(stored));
-          // 这一版还没有原件的:读完存一份(旧路还留着)
           const heads = stored.generator === GENERATOR_VERSION && !t.fullFile ? await atMost(resultHeads(t.id), 2000, null) : null;
-          const original = !!heads && !heads.some((h) => h.generator === stored.generator && h.recipe === recipe);
+          const used = await vaultCall('worldPluginsOf', [t.id]).catch(() => null);
+          // 这一版还没有原件的:读完存一份(旧路还留着)。原件不记插件,用了推演、地图插件的不存
+          const original = !!heads && !heads.some((h) => h.generator === stored.generator && h.recipe === recipe) && !used?.plugins.some(shapesWorld);
           if (id !== reqId.current) return;
+          // 用了推演插件的世界(插件界面关着也一样):带着插件读进来,接着推才不用从第 0 年重推;关着时不跑,接着推先问
+          if (pluginsUiOn() || used?.plugins.some((p) => p.role === 'sim')) {
+            await import('../plugins/worldPlugins').then((m) => m.loadSimNow(t.id)).catch(() => {});
+            if (id !== reqId.current) return;
+          }
+          // 用了地图插件的世界(插件界面关着也一样):请求都带上它们,线程才认得出是哪张地图;本机没有同一版的改地形先问
+          if (used?.plugins.some((p) => p.role === 'map')) await import('../plugins/mapWorld').then((m) => m.loadMapNow(t.id, used.plugins, () => id === reqId.current)).catch(() => {});
+          if (id !== reqId.current) return;
+          civSetup.current = setupFor(t.kind === 'draft' && !t.fullCiv, t.edits);
+          // 读不了退回按配方生成时也带上这些插件:不带的话长出来的是另一张图,还会存回去盖掉它
+          req = { ...req, ...setupOpt(civSetup.current) };
+          if (genReq.current) genReq.current = req;
+          if (id !== reqId.current) return;
+          // 这一版不走新路的也先把插件读上:退回旧路按配方生成时带着它们
+          if (!vaultAllowed(t.id)) throw new Error('这个世界这一版不走新路');
           sendLoad({ vault: { id: t.id, recipe, generator: stored.generator }, ...(original ? { original } : {}) }, stored.generator, fail);
         })().catch(() => {
           if (id === reqId.current) fail('none');
@@ -475,7 +544,7 @@ export function useWorldLoad(deps: WorldLoadDeps) {
     // 邀请链接(invite=):记下邀请码,从网址里去掉(在记第一步之前去掉,按后退时不会再带回来)
     const invited = takeInviteFromUrl();
     // 浏览器的后退、前进:这一页记成第一步,之后每换一个画面记一步(nav.ts)
-    const stopNav = startNav(wall ? { page: 'gallery', ...(wall.kind === 'work' ? { id: wall.id } : {}) } : navInfo(route.stage, route.target), {
+    const stopNav = startNav(wall ? { page: 'gallery', ...(wall.kind === 'work' ? { id: wall.id, ...(wall.enter ? { work: wall.enter } : {}) } : {}) } : navInfo(route.stage, route.target), {
       route: (to, from, dir) => navRef.current.route(to, from, dir),
       describe: () => navRef.current.describe(),
       settled: () => navRef.current.settled(),
@@ -504,11 +573,18 @@ export function useWorldLoad(deps: WorldLoadDeps) {
     if (openRulesHash(location.hash)) navUrl(location.pathname + location.search);
     // 邀请链接:弹出登录窗(已经登录了就算了)
     if (invited && accountServer() && !getSession()) openLogin();
-    if (route.target) generate(route.target);
+    if (route.target) {
+      const rv = route.target.view;
+      if (rv !== undefined) {
+        const p: MapProjection = isMapProjection(rv?.projection) && (rv.projection !== 'globe' || GLOBE_READY) ? rv.projection : 'equirect';
+        writeProjectionUrl({ projection: p, mapCenter: rv && Number.isFinite(rv.center) ? wrapLon(rv.center) : 0, graticule: rv?.graticule ?? 0, contourKind: rv?.contours || null });
+      }
+      generate(route.target);
+    }
     else if (landing === 'loading') openShortShare(init.shortShare ?? '');
     // 作品墙:网址换成 ?gallery(=编号)的写法(# 后面写的也换过来);带编号的去取那个作品
     else if (wall) {
-      if (wall.kind === 'work') openWork(wall.id);
+      if (wall.kind === 'work') openWork(wall.id, wall.enter);
       else writeGalleryUrl('');
     }
     // 刷新回来的照图新建(new=image)留着,弹窗点了「开始」或「取消」才换掉,再刷新还能回到弹窗
@@ -634,7 +710,7 @@ export function useWorldLoad(deps: WorldLoadDeps) {
       notify({ kind: 'error', text: '没法在这张地图上打造文明', more: [t.mapKept ? '这张地图是旧世界留下的，现在长不出一样的，没法新开' : '这个世界是旧版本做的，地图现在算出来不一样了，没法新开'] });
       return;
     }
-    attachWorld({ id: t.id, params: world.params, check, kind: t.kind, title: t.title, saved: t.saved ?? edits, view: t.view ?? undefined, pristine: t.pristine, base: t.base, origin: t.origin, original, frozen, readonly: !!t.readonly || guessed });
+    attachWorld({ id: t.id, params: world.params, check, kind: t.kind, title: t.title, saved: t.saved ?? edits, view: t.from === 'restore' ? undefined : (t.view ?? undefined), pristine: t.pristine, base: t.base, edit: t.edit, origin: t.origin, original, frozen, readonly: !!t.readonly || guessed });
     // 新路读的世界换上了:再过一会儿没事就算打开成了(openGuard.ts)。新开的历史还没记地图的,记上
     if (loadedGen !== undefined) openingShown();
     else openingClear();
@@ -716,12 +792,14 @@ export function useWorldLoad(deps: WorldLoadDeps) {
     // 带着本机没装的插件存的数据:同一条提示第二行最前面说一句(从我的世界点开的也说),「看看」到世界设定
     if (pluginsUiOn())
       void import('../plugins/worldPlugins')
-        .then((m) => m.missingNote(t.id))
+        .then(async (m) => [await m.missingNote(t.id), await m.missingWall(t.id).catch(() => null)] as const)
         .then(
-          (line) => {
+          ([line, wall]) => {
             if (!line || currentWorld()?.id !== t.id) return;
             const see: ToastAction = { label: '看看', act: 'plugin-see', onClick: () => openOverview('genesis') };
-            say({ kind: warn ? 'warn' : 'ok', text, more: [line, ...lead, ...more], action: held?.action ?? (act ? undefined : see), ...(brief ? { ttl: OK_TTL } : {}) });
+            const get: ToastAction | null = wall ? { label: '去作品墙装同一版', act: 'plugin-wall-same', onClick: () => void import('../plugins/entry').then((e) => e.openWallPlugin(wall)) } : null;
+            const acts = !held?.action && !act && get ? { actions: [see, get] } : { action: held?.action ?? (act ? undefined : see) };
+            say({ kind: warn ? 'warn' : 'ok', text, more: [line, ...lead, ...more], ...acts, ...(brief ? { ttl: OK_TTL } : {}) });
           },
           () => {},
         );
@@ -767,6 +845,7 @@ export function useWorldLoad(deps: WorldLoadDeps) {
     publishMapCenter(lon);
     setProjection(p);
     if (!isCurved(p)) requestMapCenter(lon);
+    writeProjectionUrl({ projection: p, mapCenter: lon, graticule: getGraticuleLines(), contourKind: getContourKind() });
   };
   /** 现在这张图(或正在生成的)就是这组参数 + 草图 + 地形修改 */
   const sameGen = (p: WorldParams, terrain: readonly TerrainOp[], sketch: SketchEdit | undefined) =>

@@ -10,7 +10,8 @@
  * - 能在 worker 和 Node 里跑(服务器共用同一份),不碰 DOM。每一项的耗时都和数据量成正比,没有会卡死的循环
  *
  * 对外:parseManifest(清单)、validateWorld(地图)、validateEras(地形大事以后的各段)、validateCiv(历史)、
- * validateChronicle(编年史)、validateFlags(旗)、validateAuthor(作者内容)、validateThumb(封面)、validatePluginLayer(插件图层)。
+ * validateChronicle(编年史)、validateFlags(旗)、validateAuthor(作者内容)、validateThumb(封面)、validatePluginLayer(插件图层)、
+ * validatePlanet(星球参照)。
  */
 import { BIOMES } from './biomes';
 import { BOOK_COLS } from './civ/fiscalBook';
@@ -26,6 +27,7 @@ import type { TradeEvent } from './civ/trade';
 import { END_YEAR_MAX } from './edits';
 import { PARAM_RANGE, SAVE_FORMAT, parseSave } from './savefile';
 import { SKETCH_H, SKETCH_W } from './sketch';
+import { FINE_H, FINE_LAND, FINE_W, GREY_H, GREY_W } from './sketchFine';
 import { LOCAL_HEAD_MAX_BYTES, LOCAL_PART_MAX_BYTES, checkDepth, partLimit } from './snapshot';
 import { TERRAIN_MAX_OPS, cleanTerrainOp } from './terrainOps';
 import { MAP_H, MAP_W, type World } from './world';
@@ -49,10 +51,11 @@ import {
   newer,
   pluginLayerOf,
   type AuthorContent,
+  type PlanetValue,
   type PluginLayerValue,
   type WorldManifest,
 } from './worldFormat';
-import { PLUGIN_LIMITS, type SimPluginState } from './civ/engine/plugin';
+import { PLUGIN_LIMITS, cleanRefused, type SimPluginState } from './civ/engine/plugin';
 import { OFFICIAL_INFLUENCES } from './civ/influence';
 import { checkStoredChronicle, type ChronicleRefKind } from './civ/engine/pluginChronicle';
 import { checkLayerLook, sameLayerLook } from './layerLook';
@@ -496,6 +499,7 @@ function checkWorldBody(w: Obj, n: number, at: string): void {
   allIn(typed(w.biome, Uint8Array, `${at}的 biome`, n), 0, BIOMES.length, `${at}的 biome`);
   num(w.riverThreshold, `${at}的 riverThreshold`);
   if (Math.abs(num(w.maxElevation, `${at}的 maxElevation`)) > FIELD_RANGE.elevation[1]) broken(`${at}的 maxElevation 超出范围`);
+  if (w.terrainPeak !== undefined && Math.abs(num(w.terrainPeak, `${at}的 terrainPeak`)) > FIELD_RANGE.elevation[1]) broken(`${at}的 terrainPeak 超出范围`);
 
   const tect = obj(w.tect, `${at}的 tect`);
   const plates = int(tect.plateCount, 0, 1 << 15, `${at}的 tect.plateCount`);
@@ -536,8 +540,30 @@ function checkWorldBody(w: Obj, n: number, at: string): void {
     const s = obj(w.sketch, `${at}的 sketch`);
     typed(s.grid, Uint8Array, `${at}的 sketch.grid`, SKETCH_W * SKETCH_H);
     num(s.coast, `${at}的 sketch.coast`);
+    if (s.trace !== undefined && s.trace !== true) broken(`${at}的 sketch.trace 不对`);
+    if (s.mask !== undefined && typed(s.mask, Uint8Array, `${at}的 sketch.mask`, FINE_W * FINE_H).some((v) => v > FINE_LAND)) broken(`${at}的 sketch.mask 认不出`);
+    if (s.heights !== undefined) {
+      const hs = obj(s.heights, `${at}的 sketch.heights`);
+      typed(hs.grey, Uint8Array, `${at}的 sketch.heights.grey`, GREY_W * GREY_H);
+      if (hs.off !== null) typed(hs.off, Uint8Array, `${at}的 sketch.heights.off`, SKETCH_W * SKETCH_H);
+    }
   }
+  if (w.mapPlugins !== undefined) {
+    const keys = list(w.mapPlugins, `${at}的 mapPlugins`);
+    if (!keys.length || keys.length > MAP_PLUGINS_MAX) broken(`${at}的 mapPlugins 不对`);
+    keys.forEach((k, i) => {
+      if (!MAP_PLUGIN_KEY.test(str(k, `${at}的 mapPlugins[${i}]`, MAP_PLUGIN_KEY_MAX))) broken(`${at}的 mapPlugins[${i}] 认不出`);
+    });
+  }
+  // 地图插件出的图层另存成图层块,不放在地图里
+  if (w.mapLayers !== undefined) broken(`${at}带了地图插件的图层`);
 }
+
+/** 一张地图最多用几个地图插件 */
+const MAP_PLUGINS_MAX = 16;
+/** World.mapPlugins 的一项:「插件编号@文件指纹」,有滑条的后面接 [名字, 值] 串(worldFormat.ts 的 mapPluginKey) */
+const MAP_PLUGIN_KEY = /^[a-z][a-z0-9]*(-[a-z0-9]+)*@[0-9a-f]{64}(\[.*\])?$/;
+const MAP_PLUGIN_KEY_MAX = 1024;
 
 /** 地图(map 那一块):不合格抛 broken */
 export function validateWorld(v: unknown): asserts v is World {
@@ -565,6 +591,39 @@ export function validateEras(v: unknown, map: World): void {
     checkWorldBody(w, map.mesh.n, `各段世界 [${i}] `);
   });
   allStrings(e, TEXT_TOTAL_MAX, TEXT_TOTAL_MAX, '各段世界');
+}
+
+/** 照着沿用的地名最多几个(实测几十个;只防离谱的) */
+const PLANET_NAMES_MAX = 100_000;
+const PLANET_NAME_KEYS = ['kind', 'x', 'y', 'size', 'rank', 'name', 'latin', 'style', 'hearth'];
+
+/** planet 那一块(worldFormat.ts 的 PlanetValue):只有数和地名,多一个字段都不认 */
+export function validatePlanet(v: unknown, map: World): asserts v is PlanetValue {
+  const p = obj(v, '星球参照');
+  onlyKeys(p, ['tempo', 'names'], '星球参照');
+  if (p.tempo !== undefined && p.tempo !== null) {
+    const t = obj(p.tempo, '星球参照的 tempo');
+    onlyKeys(t, ['spread', 'capNorm'], '星球参照的 tempo');
+    if (!(num(t.spread, '星球参照的 tempo.spread') > 0) || !(num(t.capNorm, '星球参照的 tempo.capNorm') > 0)) broken('星球参照的 tempo 不对');
+  }
+  if (p.names !== undefined) {
+    const at = '星球参照的 names';
+    const s = obj(p.names, at);
+    onlyKeys(s, ['key', 'ref'], at);
+    if (!/^[0-9a-f]{16}$/.test(str(s.key, `${at}.key`, 16))) broken(`${at}.key 认不出`);
+    const ref = list(s.ref, `${at}.ref`);
+    if (ref.length > PLANET_NAMES_MAX) broken(`${at} 太多`);
+    ref.forEach((raw, i) => {
+      const r = obj(raw, `${at}.ref[${i}]`);
+      onlyKeys(r, PLANET_NAME_KEYS, `${at}.ref[${i}]`);
+      oneOf(r.kind, PLACE_KINDS, `${at}.ref[${i}].kind`);
+      for (const k of ['x', 'y', 'size', 'rank']) num(r[k], `${at}.ref[${i}].${k}`);
+      str(r.name, `${at}.ref[${i}].name`, NAME_TEXT_MAX);
+      optStr(r.latin, `${at}.ref[${i}].latin`, NAME_TEXT_MAX);
+      str(r.style, `${at}.ref[${i}].style`, NAME_TEXT_MAX);
+      int(r.hearth, -1, map.mesh.n, `${at}.ref[${i}].hearth`);
+    });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1330,12 +1389,12 @@ function checkTableSnapshot(v: unknown, at: string): void {
 }
 
 /**
- * 一个推演插件推到哪的状态(sim.<插件编号> 那一块,或者历史里 simPlugins 的一项):只有数和数表的名字,不合格抛 broken。
+ * 一个推演插件推到哪的状态(sim.<插件编号> 那一块,或者历史里 simPlugins 的一项):只有数、数表的名字和挡下的命令的种类名,不合格抛 broken。
  * 和插件现在的样子对不对得上(表、栏、事件的先后),接着推时再查
  */
 export function validateSimState(v: unknown, id: string, at = `推演插件 ${id} 的状态`): asserts v is SimPluginState {
   const s = obj(v, at);
-  onlyKeys(s, ['id', 'sig', 'year', 'heard', 'seq', 'events', 'note', 'tables', 'influences'], at);
+  onlyKeys(s, ['id', 'sig', 'year', 'heard', 'seq', 'events', 'note', 'tables', 'influences', 'refused', 'columns'], at);
   if (s.id !== id) broken(`${at} 的 id 对不上`);
   int(s.sig, 0, 2 ** 32, `${at}.sig`);
   const year = yearOk(s.year, `${at}.year`);
@@ -1354,6 +1413,17 @@ export function validateSimState(v: unknown, id: string, at = `推演插件 ${id
   if (s.note !== undefined) checkNote(s.note, `${at}.note`);
   if (s.tables !== undefined) checkTableSnapshot(s.tables, `${at}.tables`);
   if (s.influences !== undefined) checkInfluences(s.influences, `${at}.influences`);
+  if (s.refused !== undefined && !cleanRefused(s.refused)) broken(`${at}.refused 不对`);
+  if (s.columns !== undefined) {
+    const o = obj(s.columns, `${at}.columns`);
+    const names = Object.keys(o);
+    if (names.length > PLUGIN_LIMITS.columns) broken(`${at}.columns 太多`);
+    // 一城、一族或一种信仰一格(格数和此刻的城数对不对得上,接着推时再查)
+    for (const k of names) {
+      if (!SIM_TABLE_NAME.test(k)) broken(`${at}.columns 里 ${k.slice(0, 64)} 的名字不合规矩`);
+      allFinite(typed(o[k], Float64Array, `${at}.columns.${k}`), `${at}.columns.${k}`);
+    }
+  }
 }
 
 /** 插件交给影响口的几栏:口名是官方登记的,数在口的上下限里(格数和州、国对不对得上,接着推时再查) */

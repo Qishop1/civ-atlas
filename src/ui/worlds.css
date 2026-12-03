@@ -660,6 +660,52 @@
 .mw-panel.empty {
   padding-bottom: 32px;
 }
+/* 标题行右边几个按钮挨着放(单个按钮的 margin-left: auto 不再各自顶开) */
+.mw-panel-hd .mw-hd-acts {
+  margin-left: auto;
+  align-self: center;
+  display: flex;
+  gap: 10px;
+}
+.mw-panel-hd .mw-hd-acts .mw-btn {
+  margin-left: 0;
+}
+/* 手机:「打造新文明」下面一排一样宽的灰按钮 */
+.mw-panel-2 {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+.mw .mw-panel-2 .mw-btn.wide {
+  flex: 1;
+  width: auto;
+  margin-top: 0;
+}
+/* 删地图前问的那个窗口(挂在 body 上,不在 .mw 里) */
+.mw-del-list {
+  max-height: 262px;
+  overflow-y: auto;
+}
+.mw-del-th {
+  flex: none;
+  width: 64px;
+  height: 32px;
+  border-radius: 5px;
+  background: var(--btn) center / cover no-repeat;
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+.acct-gr .side.mw-del-at {
+  color: var(--ink-3);
+}
+.mw-del-tag {
+  margin-left: 6px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.acct-head h2.mw-del-title {
+  white-space: normal;
+}
 @media (prefers-reduced-motion: reduce) {
   .mw-globe canvas {
     transition: none;
@@ -1034,9 +1080,6 @@
   width: 70px;
   height: 24px;
 }
-.param-slider .pf.k-endYear {
-  width: 84px;
-}
 .param-slider-err {
   display: block;
   padding-top: 3px;
@@ -1142,23 +1185,6 @@
   box-shadow:
     0 0 0 3px var(--accent-soft),
     0 0.5px 2px rgba(0, 0, 0, 0.35);
-}
-/* 推演年数:开关一行,下面一直写着那段说明(像系统设置里开关下面的灰字);开了接着「推演到」滑条 */
-.nw-years {
-  width: 100%;
-  min-height: 44px;
-  border-bottom: 0;
-  font-size: 14px;
-}
-.nw-years-note {
-  margin: -2px 0 0;
-  padding: 0 12px 10px;
-  font-size: 12.5px;
-  line-height: 1.6;
-  color: var(--ink-2);
-}
-.nw-years-note + .param-slider {
-  border-top: 0.5px solid var(--line);
 }
 /* 「拓荒」:地形难走程度一行(点开原地展开八样,缩进);改过的数字是强调色、前面一个圆点 */
 .nw-terr {
@@ -1373,6 +1399,15 @@
 }
 [data-theme='dark'] .tp .tp-seg button.on {
   background: rgba(255, 255, 255, 0.18);
+}
+/* 用不上的一行(照图原样时的海岸线):按钮灰着,右边写为什么 */
+.tp-lbl.tp-off .tp-seg {
+  opacity: 0.45;
+}
+.tp-off-tag {
+  flex: none;
+  font-size: 12.5px;
+  color: var(--ink-2);
 }
 /* 大小滑条:左边小点、右边大点,最右写半径 */
 .tp-range {
@@ -1621,6 +1656,11 @@
   font-size: 13px;
   line-height: 1.5;
   color: var(--ink-2);
+}
+/* 海岸:照图原样 / 自然一些,下面一句说选中的那个 */
+.imp-shore .imp-hint {
+  font-size: 12.5px;
+  line-height: 1.6;
 }
 /* 高低也照图:标题下面一行说明,右边开关 */
 .tp .imp-heights {

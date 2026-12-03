@@ -471,6 +471,7 @@ function hook(sim: CivSim, pl: PlagueModel, calamity: Calamity | undefined): voi
       return;
     }
     const dense = Math.max(DENSE_MIN, Math.min(1, pop / DENSE));
+    const spreadIn = ob.level ? null : sim.influence?.get('plague.spread');
     for (let e = reg.adjStart[r]; e < reg.adjStart[r + 1]; e++) {
       const j = reg.adj[e];
       if (j >= R || ob.hit[j]) continue;
@@ -479,7 +480,8 @@ function hook(sim: CivSim, pl: PlagueModel, calamity: Calamity | undefined): voi
       if (cityNow(j, t) < 0) continue;
       // 第三十二轮:现代传染病,关了口岸的国家从别国陆上传进来打折
       const bf = ob.modern !== undefined && owner[j] >= 0 && owner[j] !== p && closedOf(ob, owner[j], t) ? CLOSE_LAND : 1;
-      if (keyed4(base, ob.k, reg.seat[r], reg.seat[j], U_SPREAD) >= vir * (KIND[kind] ?? 1) * dense * bf) continue;
+      const pj = vir * (KIND[kind] ?? 1) * dense * bf;
+      if (keyed4(base, ob.k, reg.seat[r], reg.seat[j], U_SPREAD) >= (spreadIn ? pj * spreadIn[j] : pj)) continue;
       ob.hit[j] = 1;
       out.push(j);
     }

@@ -1,6 +1,7 @@
 /**
  * 作品墙、新建世界、回我的世界、按新版另存一份(App 用;生成、打开世界见 ./useWorldLoad.ts):
- *   - 作品墙       去作品墙那一页、打开一个作品(世界作品只是看看、地图作品整屏一颗星球、新建参数作品弹窗)、世界作品「另存一份接着改」
+ *   - 作品墙       去作品墙那一页、打开一个作品(作品墙那一页上开着它的窗;世界作品窗里取完只是看看、地图作品「看看这颗星球」整屏一颗星球)、
+ *                  世界作品「另存一份接着改」
  *   - 新建世界     弹窗、换种子、调参数、起名、创建世界(从此锁住、一直存着)、保存地图;以正在看的世界为底稿新建;
  *                  在一个世界(或只存了地图的那一份)的地图上打造新文明(连同用新版规则另存一份重推);新建卡片左上的返回;
  *                  别人分享的规则「用它新建世界」(新建弹窗,规则选好那一套)
@@ -13,18 +14,24 @@
 import { useEffect, useRef } from 'react';
 import type { WorkerRequest } from '../../worker';
 import { DEFAULT_PARAMS, type WorldParams } from '../../gen/world';
-import { EMPTY_EDITS, GENERATOR_VERSION, civSeedOf, cleanEndYear, cleanPlay, endParamOf, keptMapOf, newHistoryEdits, type WorldEdits } from '../../gen/edits';
+import { NEW_WORLD_YEARS } from '../genesisSliders';
+import { EMPTY_EDITS, GENERATOR_VERSION, civSeedOf, cleanPlay, endParamOf, keptMapOf, newHistoryEdits, type WorldEdits } from '../../gen/edits';
 import type { RuleSet } from '../../gen/civ/ruleSet';
 import { cleanTitle, parseSave, worldKey, type SaveFile, type SaveOrigin } from '../../gen/savefile';
 import { startStepwise } from '../../gen/stepwise';
 import { copyNotes } from '../../ai/library';
-import { fetchWork, isWorkGone, isWorkId, loadGallery, workLink, type GalleryItem, type GalleryWork } from '../../account/gallery';
+import { fetchWork, getGallery, isWorkGone, isWorkId, loadGallery, workLink, type GalleryItem, type GalleryWork } from '../../account/gallery';
 import { ServerError, serverBase } from '../../account/server';
 import { startFullView } from '../fullWorldView';
 import type { SharedWorld } from '../fullWorldPull';
 import { sizeText } from '../sizeWords';
 import { setGoHome } from '../AccountDialogs';
 import { pluginsUiOn } from '../plugins/flag';
+import { askSims, setSimGate } from './simAsk';
+import { getSimNow, sameSims, subscribeSimNow } from './simNow';
+import { carryMaps, getMapNow, rememberMaps, rememberedMaps, subscribeMapNow } from './mapNow';
+import { civsOn } from '../mapGroups';
+import { askMaps } from './mapAsk';
 import { newConversation } from '../assistantStore';
 import { getCivTime, pausePlayback, resetCivTime, setCivTime, startCivReplay, takeAutoplay } from '../civView';
 import { clearEditHistory, getEdits, putEditsQuiet, setHistoryGate } from '../editsStore';
@@ -33,7 +40,7 @@ import { workWho } from '../Gallery';
 import { randomSeedValue, type HomeStart } from '../homeStart';
 import { beginImport } from '../ImportImage';
 import { showMapInWorlds } from '../MyWorlds';
-import { navBack, navReplace, navTitle, navTo } from '../nav';
+import { navBack, navReplace, navTitle, navTo, type NavWork } from '../nav';
 import { setNewCivHandler, setOpenWorkHandler, setOpenWorldHandler } from '../newCivAction';
 import { withFileFlow } from '../worldFileLazy';
 import type { NewWorldStart } from '../NewWorldDialog';
@@ -49,6 +56,7 @@ import {
   isStored,
   keepWorld,
   addFileSaver,
+  listWorlds,
   loadWorld,
   markCreated,
   newWorldId,
@@ -60,6 +68,8 @@ import {
   dropPendingEdits,
   saveAsNewVersion,
   saveCurrentAsMap,
+  saveCurrentMapTo,
+  saveCurrentOverMap,
   setReopenHandler,
   setWorldStats,
   storageFullWhy,
@@ -70,7 +80,8 @@ import { getStage, type DraftBase } from '../stageStore';
 import { keptTerrainBlocked } from '../openTrouble';
 import { clearToast, showToast } from '../Toast';
 import type { SimClient } from '../sim/simClient';
-import { keepMapCopy, type KeptMapCopy } from '../worldStore';
+import { keepCarried, keepMapCopy, vaultCall, type KeptMapCopy } from '../worldStore';
+import type { WorldPlugin } from '../../gen/worldFormat';
 import type { LoadLater, useWorldLoad } from './useWorldLoad';
 import type { CivRefs, GenRefs, OpenRefs, Ref, ResimRefs, Setter, WorldViewRefs } from './worldRefs';
 import {
@@ -79,11 +90,11 @@ import {
   presetDialog,
   sameSetup,
   setupFor,
+  startEdits,
   terrainDiffers,
   writeGalleryUrl,
   writeHomeUrl,
   writeWorldUrl,
-  yearsEdits,
   type Landing,
   type NewDlg,
   type SharedFor,
@@ -151,6 +162,9 @@ export interface WorldPagesDeps {
   later: Pick<LoadLater, 'showHomeRef' | 'wallRef'>;
 }
 
+/** 几个地图插件(哪一个、哪一版、滑条)合成一串,比有没有换过 */
+const mapsSig = (list: readonly WorldPlugin[] | null | undefined): string => (list ?? []).map((x) => `${x.id}|${x.sum}|${JSON.stringify(x.params ?? null)}`).join(',');
+
 export function useWorldPages(deps: WorldPagesDeps) {
   const { sim, releaseNames } = deps;
   const { targetRef, fresh, regenRef, rawRef } = deps.gen;
@@ -179,12 +193,16 @@ export function useWorldPages(deps: WorldPagesDeps) {
     enterWall({ kind: 'list' }, '');
   };
   /**
-   * 打开作品墙上的一个作品(作品墙上点的、我的世界空页面上的精选、作品的网址):先是一页空白,去服务器取;
-   * 世界作品打开那个世界(只是看看),地图作品整屏一颗星球,新建参数、规则作品在作品墙那一页上打开;撤下了、没有这个编号整页说"已经撤下了"
+   * 打开作品墙上的一个作品(我的世界空页面上的精选、作品的网址、出处、按后退回到开着窗的那一步):作品墙那一页上开着它的窗。
+   * 世界、地图作品列表里有的马上开窗、窗里去取;别的先是一页空白,去服务器取,取到了开窗(新建参数、插件、规则同样在那一页上打开);
+   * 撤下了、没有这个编号整页说"已经撤下了"。
+   * enter = 这一步记着作品打开以后的样子(刷新、前进回到它):取到了直接进世界(下载世界文件)/ 整屏星球,不开窗
    */
-  const openWork = (id: string) => {
-    navTo({ page: 'gallery', id });
-    enterWall({ kind: 'work', id, state: 'loading' }, id);
+  const openWork = (id: string, enter?: NavWork) => {
+    navTo({ page: 'gallery', id, ...(enter ? { work: enter } : {}) });
+    const known = enter || !serverBase() ? undefined : getGallery().list?.works.find((w) => w.id === id);
+    if (known && (known.kind === 'world' || known.kind === 'map')) return enterWall({ kind: 'list', opening: { ...known } }, id);
+    enterWall({ kind: 'work', id, state: 'loading', ...(enter ? { enter } : {}) }, id);
     const my = wallSeq.current;
     if (!isWorkId(id) || !serverBase()) return setWall({ kind: 'work', id, state: 'gone' });
     const failed = (e: unknown) => {
@@ -192,18 +210,20 @@ export function useWorldPages(deps: WorldPagesDeps) {
       clearToast('share');
       const gone = isWorkGone(e);
       const plugin = gone && pluginsUiOn() && e instanceof ServerError && e.data.kind === 'plugin' ? { plugin: typeof e.data.blocked === 'string' ? e.data.blocked : '' } : null;
-      setWall({ kind: 'work', id, state: plugin ?? (gone ? 'gone' : { error: e instanceof ServerError && e.code === 'network' ? '连不上服务器，请检查网络后再试。' : e instanceof Error ? e.message : String(e) }) });
+      const state = plugin ?? (gone ? 'gone' : { error: e instanceof ServerError && e.code === 'network' ? '连不上服务器，请检查网络后再试。' : e instanceof Error ? e.message : String(e) });
+      setWall({ kind: 'work', id, state, ...(enter ? { enter } : {}) });
       // 作品墙上的卡片跟着去掉
       if (gone) loadGallery(true);
     };
     fetchWork(id).then((it) => {
       if (my !== wallSeq.current) return;
       if (it.kind === 'plugin' && !pluginsUiOn()) return failed(new ServerError(200, 'bad-response', '服务器返回的内容看不懂'));
-      if (it.kind === 'world') return it.full ? pullWorkWorld(it, it.full.bytes, my).catch(failed) : openWorkWorld(it);
-      setWall(it.kind === 'map' ? { kind: 'map', work: it } : { kind: 'list', shown: it });
+      if (enter === 'world' && it.kind === 'world') return it.full ? pullWorkWorld(it, it.full.bytes, my).catch(failed) : openWorkWorld(it, undefined, 'replace');
+      if (enter === 'map' && it.kind === 'map') return setWall({ kind: 'map', work: it });
+      setWall({ kind: 'list', shown: it });
     }, failed);
   };
-  /** 世界作品的世界文件:提示条上写取了多少,取完照存的内容打开(同打开带着整个世界的短链接) */
+  /** 刷新回到世界作品的世界:提示条上写取了多少,取完照存的内容打开(同打开带着整个世界的短链接) */
   const pullWorkWorld = async (it: GalleryItem, bytes: number, my: number) => {
     const here = () => my === wallSeq.current;
     const text = `正在打开作品「${it.title || '未命名世界'}」`;
@@ -213,14 +233,18 @@ export function useWorldPages(deps: WorldPagesDeps) {
     });
     if (!here()) return;
     clearToast('share');
-    openWorkWorld({ ...it, save: got.save }, got);
+    openWorkWorld({ ...it, save: got.save }, got, 'replace');
   };
-  /** 打开世界作品:和打开分享链接一样,别人的世界先只是看看,改了才另存进我的世界(出处写作品)。file = 取到的世界文件,照它存的内容打开 */
-  const openWorkWorld = (it: GalleryItem, file?: SharedWorld) => {
+  /**
+   * 打开世界作品:和打开分享链接一样,别人的世界先只是看看,改了才另存进我的世界(出处写作品)。file = 取到的世界文件,照它存的内容打开。
+   * step = 'push':从介绍窗进来,新记一步(网址里还是这个作品,后退回到开着窗的那一步);'replace':刷新回来的,就是这一步
+   */
+  const openWorkWorld = (it: GalleryItem, file: SharedWorld | undefined, step: 'push' | 'replace') => {
     const p = file ?? parseSave(JSON.stringify(it.save ?? null));
     if (!p.ok) return setWall({ kind: 'work', id: it.id, state: { error: briefError(p.error) } });
     const sv = p.save;
     const id = file?.id ?? newWorldId();
+    wallSeq.current++;
     setWall(null);
     setSharedFor(null);
     setWorkFor({ id, work: it });
@@ -242,8 +266,16 @@ export function useWorldPages(deps: WorldPagesDeps) {
         moment: sv.moment ?? null,
         ...(file ? { fullFile: true as const } : {}),
       },
-      'replace',
+      step,
     );
+  };
+  /** 介绍窗里「打开这个世界」:世界文件在窗里取完了(只存了存档的旧作品不用取) */
+  const openWorkFromDialog = (it: GalleryItem, file?: SharedWorld) => openWorkWorld(file ? { ...it, save: file.save } : it, file, 'push');
+  /** 地图作品「看看这颗星球」:用窗里取到的那份,新记一步(网址不变;刷新回到星球、后退回到开着窗的那一步) */
+  const lookPlanet = (it: GalleryItem) => {
+    navTo({ page: 'gallery', id: it.id, work: 'map' });
+    wallSeq.current++;
+    setWall({ kind: 'map', work: it });
   };
   /** 世界作品「另存一份接着改」:存进我的世界(出处已经写着),网址换成它的编号 */
   const keepWork = () => {
@@ -283,7 +315,7 @@ export function useWorldPages(deps: WorldPagesDeps) {
     const g = chosenGallery(getPresets(), newDlg?.shared);
     setNewDlg(null);
     // 规则:「我的规则」里的用它现在的样子;朋友链接、作品墙上带来的先加进我的规则
-    const plain = draftTarget(s.params, null, yearsEdits(s.endYear, s.frontier, s.rules && takePresetRules(s.rules)));
+    const plain = draftTarget(s.params, null, startEdits(s.frontier, s.rules && takePresetRules(s.rules)));
     const d = g?.id && isWorkId(g.id) ? { ...plain, origin: workOrigin({ id: g.id, by: g.by, title: g.title ?? '' }) } : plain;
     if (s.mode === 'random') return openTarget(d);
     openTarget({ ...d, mode: 'image' });
@@ -355,6 +387,12 @@ export function useWorldPages(deps: WorldPagesDeps) {
     const st = draftState(t);
     generate({ ...t, params: { ...p, seed: t.base ? t.params.seed : p.seed }, edits: st.edits, saved: undefined, title: st.title, pristine: false, view: undefined, from: undefined, save: undefined });
   };
+  /** 新建中换了地图插件(已记进 world/mapNow.ts):照同样的参数重新长 */
+  const draftMaps = () => {
+    const t = draftNow();
+    if (!t || t.edits.map) return;
+    draftParams(t.params);
+  };
   /** 新建中起名(点别处 / 回车):起了名就算动过,存进我的世界("没建完") */
   const draftRename = (title: string) => {
     const t = draftNow();
@@ -378,9 +416,23 @@ export function useWorldPages(deps: WorldPagesDeps) {
     const clean = cleanTitle(title) || undefined;
     if ((clean ?? '') !== (cur.title ?? '')) renameWorld(t.id, clean ?? '');
     // 记成预设里的「上次用的」(不含种子)
-    rememberLast(t.params, cleanEndYear(getEdits().endYear), clean ?? '');
+    rememberLast(t.params, clean ?? '');
     // 用的是「我的规则」里的一套:记一笔用它建过一个世界(这一版用过了,之后再改就是新的一版)
     noteRulesUsed(getEdits().rules);
+    // 新建时先推 3000 年;还没建完时存下的推演年数不算;在一张地图上另存一份重推的(带着地图记录)照原来的年数。
+    // 本地分支 modern-pace:点「创建世界」以后接着推到 NEW_WORLD_YEARS(下面 later 那条路:年数和已推的不一样就重推,推完再放)
+    if (!getEdits().map && getEdits().endYear !== NEW_WORLD_YEARS) {
+      const { endYear: _endYear, endTick: _endTick, ...rest } = getEdits();
+      putEditsQuiet({ ...rest, endYear: NEW_WORLD_YEARS });
+    }
+    // 修改一张存着的地图、接着打造文明:改过的地图先存下(写回那张 / 另存一张),文明挂在它下面
+    if (cur.edit) {
+      const mid = saveCurrentMapTo(editInPlace(cur.edit) ? cur.edit : undefined);
+      if (mid) {
+        rememberMaps(mid, rememberedMaps(t.id));
+        putEditsQuiet({ ...getEdits(), map: { from: mid } });
+      }
+    }
     // 说存住了,要真的写进了浏览器(存储满了、删了旧的也写不下,或者浏览器不让存 = 只在这一页里)
     const stored = markCreated() && persistent();
     // 新建时执行过的改地形从此不能再撤销:⌘Z 也不再往回退(助手那边按锁换了,旧的确认单不能执行)
@@ -397,6 +449,8 @@ export function useWorldPages(deps: WorldPagesDeps) {
     writeWorldUrl(targetRef.current);
     if (rawRef.current) setWorldStats(aliveAtEnd(rawRef.current));
     refreshThumb();
+    // 以它为底稿新建、推演没有重推的:线程不会再交内容,当场存
+    void keepCarried(t.id, !!t.base && endParamOf(getEdits()) === civYears.current && sameSetup(setupFor(false, getEdits()), civSetup.current));
     const keep = persistent();
     showToast({
       id: 'created',
@@ -444,22 +498,48 @@ export function useWorldPages(deps: WorldPagesDeps) {
     const cur = currentWorld();
     if (!t || !cur || cur.id !== t.id || fresh.current) return;
     // 以它为底稿新建的地图还能改:不再算原来那张地图上的(地图记录不带;文明种子照旧带过去)
+    // 推到哪年也不带:新世界先推 3000 年,底稿再推过的那几千年里的干预、改名照旧带着,再推到那年照常生效
     const orig = getEdits();
     const e: WorldEdits = { ...orig };
     delete e.map;
+    delete e.endYear;
+    delete e.endTick;
     const base: DraftBase = { id: cur.id, title: cur.title || '未命名世界', names: Object.keys(e.names).length, interventions: e.interventions.length };
     backRef.current = { ...t, kind: cur.kind, edits: orig, saved: undefined, title: cur.title, from: undefined, save: undefined, view: undefined };
     const d = draftTarget(t.params, base, e, nextTitle(base.title));
     derivedRef.current = { id: d.id, sig: draftSig(d.params, d.edits, d.title) };
+    // 推演插件和滑条照原来的带过去(新建里还能换)
+    const sims = pluginsUiOn() ? getSimNow() : null;
+    const carry = sims?.id === cur.id ? sims.list : [];
+    // 地图插件同一版、同样的滑条带过去(插件界面关着也一样):不带的话新建的世界长出来是另一张图。
+    // 本机对不上的也带过去:线程照原样用原来那张地图,要重新长地图的几样先装插件
+    if (getMapNow()) carryMaps(cur.id, d.id);
     openTarget({ ...d, pristine: false, view: undefined });
+    if (carry.length) void import('../plugins/worldPlugins').then((m) => m.carrySims(d.id, carry)).catch(() => {});
   };
-  /** 新建第 1 步点了「保存地图」:只存地图(没有文明),回到我的世界的「地图」页签、选中它。存下了 = true */
-  const saveMap = (): boolean => {
+  /**
+   * 新建第 1 步点了「保存地图」:只存地图(没有文明),回到我的世界的「地图」页签、选中它。存下了 = true。
+   * 在修改一张存着的地图、那张上面还没有文明:写回那张(asNew = 另存一张)
+   */
+  const saveMap = (asNew = false): boolean => {
     // 编辑地形时没起的地名接着在后台起(不等它)
     releaseNames();
     const t = draftNow();
     const cur = currentWorld();
     if (!t || !cur || cur.id !== t.id || fresh.current || regenRef.current) return false;
+    const over = !asNew && cur.edit && editInPlace(cur.edit) ? cur.edit : null;
+    if (over) {
+      const maps = rememberedMaps(t.id);
+      if (!saveCurrentOverMap()) {
+        notify({ kind: 'error', text: '没能保存修改', more: [persistent() ? storageFullWhy() : '浏览器不让网页存数据'] });
+        return false;
+      }
+      rememberMaps(t.id, null);
+      rememberMaps(over, maps);
+      showMapInWorlds(over);
+      showHome();
+      return true;
+    }
     if (!saveCurrentAsMap()) {
       notify({ kind: 'error', text: '没能保存地图', more: [persistent() ? storageFullWhy() : '浏览器不让网页存数据'] });
       return false;
@@ -469,7 +549,31 @@ export function useWorldPages(deps: WorldPagesDeps) {
     return true;
   };
   /**
-   * 在一个世界(或只存了地图的那一份)的地图上打造新文明:进新建界面的「打造文明」(地图锁着,定文明种子、推演年数、拓荒、起源、
+   * 我的世界里点了「修改地图」:照那张地图的配方(参数、地形修改、草图)进新建第 1 步;它上面还没有文明时保存修改写回它,
+   * 有文明的另存一张(文明的地图存在它们自己身上,不跟着变)。什么都没动就返回,这一份删掉
+   */
+  const editMap = (id: string) => {
+    const w = loadWorld(id);
+    if (!w || w.draft) return notify({ kind: 'error', text: '打不开这张地图', more: ['可能已在别的页面里删掉了'] });
+    const e = w.save.edits;
+    const edits: WorldEdits = { names: {}, interventions: [], terrain: e.terrain, ...(e.sketch ? { sketch: e.sketch } : {}) };
+    const d = draftTarget(w.save.params, null, edits);
+    const open = (maps: WorldPlugin[] | null) => {
+      derivedRef.current = { id: d.id, sig: draftSig(d.params, d.edits, d.title) };
+      editMapsRef.current = { id: d.id, sig: mapsSig(maps) };
+      if (maps?.length) rememberMaps(d.id, maps);
+      setNewDlg(null);
+      openTarget({ ...d, pristine: false, origin: w.save.origin ?? null, edit: id });
+    };
+    // 建好的世界用的地图插件记在世界仓库里(只存了地图的、新建中的记在浏览器里)
+    const local = rememberedMaps(id);
+    if (local || w.map) return open(local);
+    void vaultCall('worldPluginsOf', [id])
+      .catch(() => null)
+      .then((used) => open(used?.plugins.filter((x) => x.role === 'map') ?? null));
+  };
+  /**
+   * 在一个世界(或只存了地图的那一份)的地图上打造新文明:进新建界面的「打造文明」(地图锁着,定文明种子、拓荒、起源、
    * 名字、地名风格)。用的是它一开始的地图(参数、地形修改、草图;不带地形大事)和它的规则,原来的国家、人物、干预、改名……都不带;原来的不动。
    * 文明种子先随机给一个;名字先填"原名(二)"。旧版本建的世界:生成出来的地图和它存的对不上就不让打造(见 ./useWorldLoad.ts 的 readyRef)。
    * redo = 用这一版规则另存一份重推(世界设定里「用第 3 版另存一份重推」):文明种子、推演年数(推到年中的推到同一刻)、天灾、拓荒、起源、地名风格都照原来的,
@@ -554,6 +658,7 @@ export function useWorldPages(deps: WorldPagesDeps) {
     if (s.kind === 'open') openStored(s.id);
     else if (s.kind === 'text') openText(s.text, s.fileName);
     else if (s.kind === 'newCiv') startNewCiv(s.id);
+    else if (s.kind === 'editMap') editMap(s.id);
     // 作品墙那一页、作品:首页上已经把网址换成了它,useWorldLoad 照网址已经打开了(再开一次会把开着的新建参数作品关掉、多取一次)
     else if (s.kind === 'gallery') {
       if (init.gallery === null) showGallery();
@@ -569,6 +674,14 @@ export function useWorldPages(deps: WorldPagesDeps) {
   const backRef = useRef<Target | null>(null);
   /** 以别的世界为底稿新建的那一份:编号和一开始的样子(返回时没动过就删掉) */
   const derivedRef = useRef<{ id: string; sig: string } | null>(null);
+  /** 修改存着的地图:一开始用的地图插件(只换了插件、拨了滑条也算改过) */
+  const editMapsRef = useRef<{ id: string; sig: string } | null>(null);
+  const mapsNowOf = (id: string) => {
+    const now = getMapNow();
+    return now?.id === id ? now.list : rememberedMaps(id);
+  };
+  /** 修改的这张地图还能写回去:还是只存了地图的一份,上面也还没有文明 */
+  const editInPlace = (id: string): boolean => !!loadWorld(id)?.map && !civsOn(listWorlds(), id).length;
   /** 以底稿新建的那一份还是一开始的样子(参数、修改、名字都没动) */
   const derivedUntouched = (): string | null => {
     const d = derivedRef.current;
@@ -648,10 +761,62 @@ export function useWorldPages(deps: WorldPagesDeps) {
     const title = loadWorld(r.id)?.save.title ?? newVersionTitle(name);
     showToast({ id: 'save', kind: 'ok', ttl: 0, dismissible: true, text: `「${title}」另存好了`, more: ['地图没变，历史按新版重推了', ...more], action: { label: '打开', act: 'open-copy', onClick: () => openStoredRef.current(r.id) } });
   };
+  // 打开时没装、装上以后:推演带上插件(不然接着推按官方推);线程手上那份不带插件的历史不再接着用,从第 0 年带着插件重推
+  useEffect(
+    () =>
+      subscribeSimNow(() => {
+        const s = getSimNow();
+        const cur = currentWorld();
+        if (!s || s.id !== cur?.id || cur.kind === 'draft') return;
+        // 被网站停用了:不再带着它推(要接着推先问)
+        const files = s.files ?? undefined;
+        if ((files && !s.stored) || sameSims(civSetup.current?.simPlugins, files)) return;
+        civSetup.current = { ...civSetup.current, simPlugins: files };
+      }),
+    [],
+  );
+  // 地图插件核对完、装上同一版、被停用了:长地图的请求照它带(只换带的字节,地图不重长;认的是编号、指纹、滑条)
+  useEffect(
+    () =>
+      subscribeMapNow(() => {
+        const s = getMapNow();
+        const cur = currentWorld();
+        if (!s || s.id !== cur?.id || civSetup.current?.mapPlugins === s.files) return;
+        civSetup.current = { ...civSetup.current, mapPlugins: s.files };
+      }),
+    [],
+  );
   const saveAsNewRef = useRef(saveAsNewNow);
   saveAsNewRef.current = saveAsNewNow;
   useEffect(() => {
     setSaveAsNew((e, from) => saveAsNewRef.current(e, from));
+    // 用了推演插件、本机没装、只有别的版本、被网站停用了、网站关了插件:先装,或者另存一份(按新版 / 不带停用的 / 不带插件)从第 0 年重推
+    const simGate = (next: WorldEdits): boolean => {
+      const c = currentWorld();
+      const sims = getSimNow();
+      if (!c || !sims || sims.id !== c.id || sims.files) return false;
+      const off = !pluginsUiOn();
+      askSims({
+        title: c.title || '未命名世界',
+        checks: sims.checks,
+        now: getEdits(),
+        next,
+        copy: (drop) =>
+          void import('../plugins/worldPlugins').then((m) =>
+            m.copyWithSims(
+              c.id,
+              next,
+              (id, notes) => {
+                savedCopy.current = { id, line: off ? '地图和你写的东西留下了，历史不带推演插件、从第 0 年重推。原来的世界照原样留着' : drop.length ? '地图和你写的东西留下了，历史不带停用的插件、从第 0 年重推。原来的世界照原样留着' : '地图和你写的东西留下了，历史按新版插件从第 0 年重推。原来的世界照原样留着', more: notes ? [] : [NOTES_LOST] };
+                openStoredRef.current(id);
+              },
+              drop,
+            ),
+          ),
+      });
+      return true;
+    };
+    setSimGate(simGate);
     // 照原样打开的旧世界、只读打开的世界:改历史(要用现在的规则重新推演)先问要不要另存一份;别的世界照常改。
     // 逐年推演:只能在"现在"干预(下一步生效),不改以前的历史(撤销、助手执行的都算);想改以前的事先存回推演模式
     setHistoryGate((next) => {
@@ -660,10 +825,18 @@ export function useWorldPages(deps: WorldPagesDeps) {
         keptTerrainBlocked();
         return true;
       }
+      // 用了地图插件、本机没装同一版、被网站停用了:改地形先问(装上同一版,或者另存一份重长);地图照原样
+      const maps = getMapNow();
+      const c0 = currentWorld();
+      if (maps && c0 && maps.id === c0.id && !maps.ready && terrainDiffers(getEdits(), next)) {
+        askMaps({ title: c0.title || '未命名世界', checks: maps.checks, now: getEdits(), next });
+        return true;
+      }
       if (cleanPlay(getEdits().play) && cleanPlay(next.play)) {
         showToast({ id: 'edit-block', kind: 'warn', text: '逐年推演里只能在「现在」干预', more: ['想改以前的事，先存回推演模式'], ttl: 5000 });
         return true;
       }
+      if (simGate(next)) return true;
       const c = currentWorld();
       if (!c || (c.frozen === undefined && !c.readonly && !c.oldRecipe)) return false;
       const now = getEdits();
@@ -675,6 +848,7 @@ export function useWorldPages(deps: WorldPagesDeps) {
     return () => {
       setSaveAsNew(null);
       setHistoryGate(null);
+      setSimGate(null);
     };
   }, []);
   // 账号里的世界列表:登录了读一次;正在看的世界在别的页面里改过,点"载入"重新打开它;账号窗里点"最近删除"回到我的世界
@@ -716,21 +890,37 @@ export function useWorldPages(deps: WorldPagesDeps) {
         },
       };
     }
+    const back = () => {
+      if (navBack({ page: 'home' })) return;
+      // 在一张地图上打造、什么都没动就返回:那一份删掉(后退的话 App 的 routeNav 删)
+      const left = derivedUntouched();
+      if (left) deleteWorld(left);
+      goHome();
+    };
+    const t = targetRef.current;
+    const editing = t?.kind === 'draft' && t.edit ? t.id : null;
     return {
       label: '我的世界',
-      onClick: () => {
-        if (navBack({ page: 'home' })) return;
-        // 在一张地图上打造、什么都没动就返回:那一份删掉(后退的话 App 的 routeNav 删)
-        const left = derivedUntouched();
-        if (left) deleteWorld(left);
-        goHome();
-      },
+      onClick: back,
+      // 修改一张存着的地图、改过了(还在照改的重新长也算):先问一句;不保存 = 改的这一份删掉,那张地图照原样
+      ...(editing && {
+        leave: {
+          dirty: () => !derivedUntouched() || (editMapsRef.current?.id === editing && mapsSig(mapsNowOf(editing)) !== editMapsRef.current.sig),
+          discard: () => {
+            deleteWorld(editing);
+            rememberMaps(editing, null);
+            back();
+          },
+        },
+      }),
     };
   })();
 
   return {
     showGallery,
     openWork,
+    openWorkFromDialog,
+    lookPlanet,
     keepWork,
     takePresetWork,
     startDraft,
@@ -740,10 +930,12 @@ export function useWorldPages(deps: WorldPagesDeps) {
     draftState,
     draftSeed,
     draftParams,
+    draftMaps,
     draftRename,
     createWorld,
     draftFromCurrent,
     saveMap,
+    editMap,
     startNewCiv,
     newCivOnWork,
     derivedUntouched,

@@ -17,7 +17,11 @@
  */
 import { MANIFEST_FILE, PLUGIN_ID, PLUGIN_ID_MAX, WORLD_APP, WORLD_KIND } from '../gen/worldFormat';
 import { parseZip, writeZip, type ZipInput } from '../gen/zipStore';
-import { CAP_NAME, PLUGIN_CAPS } from './pluginCaps';
+import { CAP_NAME, PLUGIN_CAPS, capRole } from './pluginCaps';
+import { removedUses } from './experimental';
+import type { ManifestNeed } from './manifestParts';
+import type { MapManifest } from './pluginMap';
+import type { SimManifest } from './pluginSim';
 
 export const PLUGIN_FILE_EXT = '.civplugin';
 /** 清单里 kind 的值 */
@@ -26,13 +30,15 @@ export const PLUGIN_KIND = 'plugin';
 export const PLUGIN_FORMAT = 1;
 /** 这一版网站给插件的接口大版本 */
 export const PLUGIN_API = 1;
-/** 这一版网站跑得了的插件种类(role)、跑法(runtime) */
-export const PLUGIN_ROLES: readonly string[] = ['tool'];
-export const PLUGIN_RUNTIMES: readonly string[] = ['worker'];
+/** 这一版网站跑得了的插件种类(role)、跑法(runtime);每种插件只有一种跑法 */
+export const PLUGIN_ROLES: readonly string[] = ['tool', 'sim', 'map'];
+export const PLUGIN_RUNTIMES: readonly string[] = ['worker', 'quickjs'];
+const ROLE_RUNTIME: Readonly<Record<string, string>> = { tool: 'worker', sim: 'quickjs', map: 'quickjs' };
+const ROLE_NAME: Readonly<Record<string, string>> = { tool: '工具', sim: '推演', map: '地图' };
 
 const KIB = 1024;
 /** 整个文件最多多少字节 */
-export const PLUGIN_MAX_BYTES = 2 * KIB * KIB;
+export const PLUGIN_MAX_BYTES = 8 * KIB * KIB;
 export const PLUGIN_MANIFEST_MAX_BYTES = 64 * KIB;
 /** ZIP 里最多几个条目(连清单) */
 export const PLUGIN_MAX_ENTRIES = 16;
@@ -44,7 +50,7 @@ export const PLUGIN_ICON_SIZE = 128;
 
 /** 清单以外认得的文件:max 字节数上限,need = 必须有;除了图标都是 UTF-8 的文字 */
 export const PLUGIN_FILES: ReadonlyMap<string, { max: number; need: boolean }> = new Map([
-  [PLUGIN_ENTRY, { max: 1024 * KIB, need: true }],
+  [PLUGIN_ENTRY, { max: 7 * KIB * KIB, need: true }],
   ['README.md', { max: 64 * KIB, need: true }],
   ['LICENSE', { max: 64 * KIB, need: true }],
   [PLUGIN_ICON, { max: 64 * KIB, need: false }],
@@ -67,11 +73,11 @@ export interface PluginManifest {
   name: string;
   /** 第几版:主.次.补丁 */
   version: string;
-  /** 种类:tool 工具;以后的推演插件 sim、地图生成插件 map */
+  /** 种类:tool 工具、sim 推演、map 地图生成 */
   role: string;
   /** 用第几版接口 */
   api: number;
-  /** 跑法:worker;以后要逐位一致的推演插件用 quickjs */
+  /** 跑法:工具插件 worker,推演、地图插件 quickjs(要各处逐位一致) */
   runtime: string;
   /** 要的能力(「名字@大版本」),这一版网站没有其中任何一样就装不了 */
   requires: string[];
@@ -79,6 +85,10 @@ export interface PluginManifest {
   optional?: string[];
   /** 能力 → 作者写的为什么要,显示在权限框那一行下面 */
   why?: Record<string, string>;
+  /** 推演插件的设定(role 是 sim 的才有,也一定要有) */
+  sim?: SimManifest;
+  /** 地图插件的设定(role 是 map 的才有,也一定要有) */
+  map?: MapManifest;
   entry: typeof PLUGIN_ENTRY;
   /** 除清单以外的每个文件 */
   files: PluginFileInfo[];
@@ -98,12 +108,18 @@ export class PluginFileError extends Error {
   readonly need?: string;
   /** newer:清单里读得出来的插件名字 */
   readonly plugin?: string;
-  constructor(kind: PluginFileErrorKind, message: string, more?: { need?: string; plugin?: string }) {
+  /** newer:不是网站太旧,是插件用的实验接口网站拿掉了;值是那个接口给人看的名字 */
+  readonly gone?: string;
+  /** gone 时插件的版本 */
+  readonly version?: string;
+  constructor(kind: PluginFileErrorKind, message: string, more?: { need?: string; plugin?: string; gone?: string; version?: string }) {
     super(message);
     this.name = 'PluginFileError';
     this.kind = kind;
     if (more?.need) this.need = more.need;
     if (more?.plugin) this.plugin = more.plugin;
+    if (more?.gone) this.gone = more.gone;
+    if (more?.version) this.version = more.version;
   }
 }
 
@@ -111,10 +127,10 @@ function broken(message: string): never {
   throw new PluginFileError('broken', message);
 }
 
-function newer(message: string, need: string, m: Obj): never {
+function newer(message: string, need: string, m: Obj, gone?: string): never {
   const n = m.name;
   const plugin = typeof n === 'string' && n.trim() && n.length <= NAME_MAX && !BAD_TEXT.test(n) ? n : undefined;
-  throw new PluginFileError('newer', message, { need, plugin });
+  throw new PluginFileError('newer', message, { need, plugin, ...(gone ? { gone, version: String(m.version) } : {}) });
 }
 
 /** 以后几类插件的能力名开头 → 给人看的名字 */
@@ -280,14 +296,36 @@ function parseManifest(bytes: Uint8Array): PluginManifest {
   if (m.description !== undefined) line(m.description, DESCRIPTION_MAX, '清单的 description');
   matches(m.license, LICENSE_NAME, 64, '清单的 license');
   if (m.author !== undefined) line(obj(m.author, '清单的 author').name, NAME_MAX, '清单的 author.name');
+  // 种类认得的才查跑法、能力、sim 段配不配(认不得的在 checkSupport 报要更新网站)
+  const role = m.role as string;
+  if (PLUGIN_ROLES.includes(role)) {
+    const runtime = m.runtime as string;
+    if (PLUGIN_RUNTIMES.includes(runtime) && runtime !== ROLE_RUNTIME[role]) broken(`清单的 runtime:${ROLE_NAME[role]}插件要写 ${ROLE_RUNTIME[role]}`);
+    for (const c of seen) if (PLUGIN_CAPS.has(c) && capRole(c) !== role) broken(`${ROLE_NAME[role]}插件不能要 ${c}`);
+    for (const section of ['sim', 'map']) {
+      if (role === section && m[section] === undefined) broken(`${ROLE_NAME[role]}插件的清单要有 ${section} 段`);
+      if (role !== section && m[section] !== undefined) broken(`${ROLE_NAME[role]}插件的清单不能有 ${section} 段`);
+    }
+  }
   return m as unknown as PluginManifest;
 }
 
-function checkSupport(m: PluginManifest): void {
+/** 插件用的实验接口网站拿掉了时那句话里都有的几个字 */
+export const GONE_MARK = '用的实验接口，网站已经改掉了';
+
+/** 用的实验接口网站拿掉了:推演、地图插件这句话直接显示在世界里 */
+export const goneText = (name: string, role: string): string =>
+  role === 'sim' || role === 'map' ? `「${name}」${GONE_MARK}。这个世界照常能看；要接着推（或用它新长地图），等作者出新版。更新网站没有用。` : `「${name}」${GONE_MARK}。要等作者出新版。更新网站没有用。`;
+
+/** need = 推演、地图插件清单里这一版网站不认得的头一样 */
+function checkSupport(m: PluginManifest, need: ManifestNeed | null, code: string): void {
   const o = m as unknown as Obj;
   if (!PLUGIN_ROLES.includes(m.role)) newer(`要更新网站才能用:这一版网站跑不了「${m.role}」这种插件`, `${m.role} 这种插件`, o);
   if (!PLUGIN_RUNTIMES.includes(m.runtime)) newer(`要更新网站才能用:这一版网站没有「${m.runtime}」这种跑法`, `${m.runtime} 这种跑法`, o);
+  const gone = removedUses(m, code)[0];
+  if (gone) newer(goneText(m.name, m.role), `${gone.what} ${gone.name}`, o, gone.label);
   for (const c of m.requires) if (!PLUGIN_CAPS.has(c)) newer(`要更新网站才能用:插件要的 ${c} 这一版网站还没有`, capNeed(c), o);
+  if (need) newer(`要更新网站才能用:插件要的${need.what} ${need.name} 这一版网站还没有`, `${need.what} ${need.name}`, o);
 }
 
 async function sha256(data: Uint8Array): Promise<string> {
@@ -355,7 +393,8 @@ export async function openPluginFile(file: Blob | Uint8Array): Promise<OpenedPlu
       else if (path === PLUGIN_ENTRY) code = textOf(data, path);
       else textOf(data, path);
     }
-    checkSupport(manifest);
+    const need = manifest.role === 'sim' ? (await import('./pluginSim')).checkSimManifest(manifest) : manifest.role === 'map' ? (await import('./pluginMap')).checkMapManifest(manifest) : null;
+    checkSupport(manifest, need, code);
     return { manifest, sum: await sha256(bytes), bytes: bytes.length, files, code };
   } catch (err) {
     throw asPluginFileError(err);
@@ -396,6 +435,8 @@ export async function packPluginFile(input: PluginPackInput): Promise<Uint8Array
       requires: m.requires,
       ...(m.optional ? { optional: m.optional } : {}),
       ...(m.why ? { why: m.why } : {}),
+      ...(m.sim ? { sim: m.sim } : {}),
+      ...(m.map ? { map: m.map } : {}),
       entry: PLUGIN_ENTRY,
       files,
       ...(m.description !== undefined ? { description: m.description } : {}),

@@ -4,11 +4,11 @@
  * 随机生成(mode = 'random')。分两步(左上标着「① 地图 ② 文明」):
  *   第 1 步  地图:种子 + 换一颗、世界参数;地形(改地形工具、让助手改)。底部「保存地图」(只存地图,回我的世界的「地图」页签)
  *            和「打造文明 ›」(到第 2 步;手机上是「地图做好了，下一步」)
- *   第 2 步  文明:地图定下(左上「‹ 改地图」回第 1 步);文明种子 + 换一个(默认就是地图种子)、推演年数、天灾、规则、拓荒、文明起源;
- *            名字(世界名、地名风格);底部「开始推演」。手机上卡片里先是文明种子、推演年数和「更多设定」(规则、拓荒、起源、地名),名字框
+ *   第 2 步  文明:地图定下(左上「‹ 改地图」回第 1 步);文明种子 + 换一个(默认就是地图种子)、天灾、规则、拓荒、文明起源;
+ *            名字(世界名、地名风格);底部「开始推演」。手机上卡片里先是文明种子、天灾和「更多设定」(规则、拓荒、起源、地名),名字框
  *   打造文明 在已有的一张地图上(App 的 startNewCiv;修改里记着 map):只有第 2 步,标题「打造文明」,最上面一组「地图」锁着
  *            (哪个世界一开始的地图),文明种子先随机给一个,底下写明原来那个世界的东西都不带
- *   以别的世界为底稿新建(base):还是一页(种子锁着,世界参数里连拓荒、推演年数),底部「创建新世界」
+ *   以别的世界为底稿新建(base):还是一页(种子锁着,世界参数里连拓荒),底部「创建新世界」
  *   中间     这颗星球(StudioScene + PlanetGL):进来就是地球仪、自转;拖动转动。改地形时摊成平面,换成平常的平面地图和改地形覆盖层
  *            (App 按 studioStore 的 flat 摆地图)
  *   左边     设定(电脑贴着窗口左边、能收起;手机是底部卡片,平时只露种子和「创建世界」):
@@ -31,21 +31,21 @@
  *   助手     「让助手改」打开:电脑上贴着右边,手机上是盖住设定卡片的底部卡片(上面留出星球)。
  *            新建时助手只改地形、回答问题;列出来还没执行的改地形在星球上用白色虚线圈出来、编号和清单对上,
  *            星球先转过去正对着那一块。执行后和手动改地形一样重新生成、星球淡入新样子(不放提示条)
- *   确认框   点「创建世界」先列出建好以后不能改的几样(种子 / 照的图、世界参数、推演年数、拓荒、天灾、规则、地形、文明起源、地名风格;
- *            推演年数、拓荒、天灾、规则、文明起源改过才列);确认后面板滑出、星球展开成平常的地图、淡出
+ *   确认框   点「创建世界」先列出建好以后不能改的几样(种子 / 照的图、世界参数、拓荒、天灾、规则、地形、文明起源、地名风格;
+ *            拓荒、天灾、规则、文明起源改过才列);确认后面板滑出、星球展开成平常的地图、淡出
  *
  * 没有 WebGL(或显卡丢了):中间一直是平常的平面地图;样式照样能换。
  * 系统设了"减少动态效果":地球仪不自转,换样式和投影只做很短的过渡。
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { World, WorldParams } from '../../gen/world';
 import { DEFAULT_PARAMS } from '../../gen/world';
 import type { Civ } from '../../gen/civ/types';
 import type { Raster } from '../../gen/raster';
 import { TITLE_MAX, worldKey } from '../../gen/savefile';
-import { END_YEAR_DEFAULT, advanceOf, cleanCivSeed, cleanEndYear } from '../../gen/edits';
+import { advanceOf, cleanCivSeed } from '../../gen/edits';
 import type { DraftBase } from '../stageStore';
-import { getEdits, setAdvance, setCalamity, setCivSeed, setEndYear, setFrontier, setOrigins, setRules, useEdits } from '../editsStore';
+import { getEdits, setAdvance, setCalamity, setCivSeed, setFrontier, setOrigins, setRules, useEdits } from '../editsStore';
 import { CALAMITIES, CALAMITY_NAMES, cleanCalamity, type Calamity } from '../../gen/civ/calamity';
 import { AdvanceFields } from '../StepwiseDialogs';
 import { advanceBrief } from '../advanceText';
@@ -92,7 +92,7 @@ import {
   useSource,
   useSourceView,
 } from '../ImportImage';
-import { CONT_SLIDERS, ParamSlider, SLIDERS, YearsRows, paramsSide, yearsSpan } from '../WorldOverviewGenesis';
+import { CONT_SLIDERS, ParamSlider, SLIDERS, paramsSide } from '../WorldOverviewGenesis';
 import { ContinentSeg } from '../ParamField';
 import { PresetPicker, type PresetPick } from '../PresetPicker';
 import { changedKeys, usePresets } from '../presetStore';
@@ -108,6 +108,7 @@ import { ContactMenuItem } from '../ContactLink';
 import { openDiag } from '../DiagDialog';
 import { VersionMenuFoot } from '../VersionNews';
 import { Icon } from '../icons';
+import { mapEditOn } from '../mapEditFlag';
 import { styleKey } from '../LayerPopover';
 import type { MapLayer } from '../mapLayers';
 import {
@@ -139,8 +140,26 @@ import type { LabelView } from '../../render/labels/draw';
 import { LEFT_W, RIGHT_W, appPose, flatRect } from './layout';
 import { flatGeom, getStudioFlat, keepStudioView, setStudioFlat, takeStudioView } from './studioStore';
 import { holdMark } from '../holdMark';
+import { MapOffHost, MapPickHost, PuzzleIcon, SimPickHost } from '../plugins/entry';
+import { pluginsUiOn } from '../plugins/flag';
+import { useSimNow } from '../world/simNow';
+import { useMapNow } from '../world/mapNow';
+import type { MapPluginCheck } from '../../plugin/pluginWorld';
+import { versionLabel } from '../plugins/pluginWords';
+import { useMapFail } from '../world/mapFail';
 import '../worlds.css';
 import './studio.css';
+
+/** 地图插件长不出地图的卡:出错时才下载 */
+const MapFailCard = lazy(() => import('../plugins/MapFailCard').then((m) => ({ default: m.MapFailCard })));
+
+/** 「地图插件」那一行标黄的小标:没装的先说,再是停用了、别的版本 */
+function mapOffTag(checks: readonly MapPluginCheck[]): string {
+  const c = checks.find((x) => x.status === 'missing') ?? checks.find((x) => x.status === 'blocked') ?? checks.find((x) => x.status === 'other');
+  if (c?.status === 'other') return `你装的是${versionLabel(c.installed.version)}`;
+  if (c?.status === 'blocked') return '网站停用了';
+  return '你没装';
+}
 
 /** 新建时能看的样式(不用历史的;政区、民族建好以后才有) */
 export const STUDIO_STYLES: { id: MapLayer; name: string; hint: string }[] = [
@@ -169,7 +188,7 @@ const AST_SHEET = 0.58;
 /** 手机上照手绘图那一页的底部卡片占屏幕多高(和 studio.css 的 .sk-sheet 一致;拉到最高时盖住地图,地图不跟着挪) */
 const SK_SHEET = 0.642;
 /** 确认框里"下面几样不能再改" */
-const LOCK_COUNT = ['', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十'];
+const LOCK_COUNT = ['', '一', '两', '三', '四', '五', '六', '七', '八', '九', '十', '十一', '十二'];
 
 /** 「天灾」选了多 / 很多:下面那一句(手机短一些) */
 function calamityNote(c: Calamity, phone: boolean): string {
@@ -196,13 +215,15 @@ export interface StudioProps {
   /** 名字(打开没建完的世界时是它存的名字;以别的世界为底稿时先填好"原名(二)") */
   title: string;
   base: DraftBase | null;
-  /** 左上返回(我的世界 / 底稿那个世界) */
-  back: { label: string; onClick: () => void } | null;
+  /** 左上返回(我的世界 / 底稿那个世界);leave = 修改一张存着的地图时,改过了先问一句(不保存 = discard) */
+  back: { label: string; onClick: () => void; leave?: { dirty: () => boolean; discard: () => void } } | null;
   /** 换种子(params:连参数一起换,「看过的星球」里点一颗、带种子的预设) */
   onSeed: (seed: number, params?: WorldParams) => void;
   /** 换一个随机种子(随机生成的「换一颗」;照手绘图的「山河、地名换一种」:海陆照图,不变) */
   onRandomSeed: () => void;
   onParams: (p: WorldParams) => void;
+  /** 选的地图插件变了(已记进 world/mapNow.ts):星球照它重新长 */
+  onMaps?: () => void;
   onTitle: (title: string) => void;
   /**
    * 确认创建:名字、正中的经度(度,平常的地图从这里接着看);how = 选了「演绎」(step:从第 0 年起逐年推演)/「照大纲」(outline:建好以后先打开大纲);
@@ -211,6 +232,10 @@ export interface StudioProps {
   onCreate: (title: string, lon: number, how?: 'step' | 'outline') => boolean;
   /** 第 1 步「保存地图」:只存地图、回我的世界;存下了 = true */
   onSaveMap: () => boolean;
+  /** 修改一张存着的地图时「···」里的「另存一张新地图」 */
+  onSaveMapAsNew?: () => void;
+  /** 在修改一张存着的地图:它的名字、上面有几个文明(有文明的保存时另存一张) */
+  editOf?: { name: string; civs: number } | null;
   /** 在一张地图上打造文明(地图锁着):那张地图是哪个世界的(名字;只存了地图的、那个世界删掉了 = null)、一句简介;新建世界 = undefined */
   mapFrom?: { title: string | null; brief: string };
   /** 正在生成(换了种子、调了参数、改了地形):创建不了 */
@@ -325,9 +350,6 @@ const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(pre
 
 export function Studio(p: StudioProps) {
   const edits = useEdits();
-  /** 推演年数:开了「推演超过 3000 年」= years */
-  const years = cleanEndYear(edits.endYear);
-  const endYear = years ?? END_YEAR_DEFAULT;
   const tool = useTerrainTool();
   const imp = useImport();
   const importing = !!imp;
@@ -365,7 +387,7 @@ export function Studio(p: StudioProps) {
   /** 本地分支 modern-pace:随机生成的第一步「恒星系」(SystemStep.tsx);定下以后才到「地图」 */
   const [sysStep, setSysStep] = useState(() => twoStep && !p.found);
   const sysOn = twoStep && sysStep && !civStep;
-  /** 照故事找的:种子、推演年数、拓荒、起源、天灾、规则锁着(改了历史就不是找到的那样) */
+  /** 照故事找的:种子、拓荒、起源、天灾、规则锁着(改了历史就不是找到的那样) */
   const found = twoStep ? (p.found ?? null) : null;
   const step2 = locked || (twoStep && civStep);
   // ---- 规则:选的那一套、跟上「我的规则」里调过的 ----
@@ -393,15 +415,13 @@ export function Studio(p: StudioProps) {
     setRulesPick(id);
     setRules(id ? findMyRules(id)?.rules : undefined);
   };
-  /** 第 2 步「怎么推」:一口气推完(推演年数)/ 演绎(建好以后从第 0 年起逐年推演,推进设置)/ 照大纲(照常推完,建好以后先打开大纲) */
+  /** 第 2 步「怎么推」:一口气推完 / 演绎(建好以后从第 0 年起逐年推演,推进设置)/ 照大纲(照常推完,建好以后先打开大纲) */
   const [how, setHow] = useState<'all' | 'step' | 'outline'>('all');
   const stepHow = step2 && how === 'step';
   const outlineHow = step2 && how === 'outline';
-  /** 确认框里的动词;选了演绎时推演年数不算(从第 0 年起一步步往下走) */
+  /** 确认框里的动词 */
   const verb = stepHow ? '演绎' : '推演';
-  const yearsLocked = !!years && !stepHow;
-  /** 第 2 步里推演年数、推进设置、拓荒展开着没有 */
-  const [yearsOpen, setYearsOpen] = useState(false);
+  /** 第 2 步里推进设置、拓荒展开着没有 */
   const [advOpen, setAdvOpen] = useState(false);
   const [frontierOpen, setFrontierOpen] = useState(false);
   /** 一进来用的投影:设过「新建时的默认」就照它(照手绘图的照旧是地球仪) */
@@ -410,6 +430,8 @@ export function Studio(p: StudioProps) {
   // 经纬网:和世界页、编辑地形共用一个设置(开关 + 间隔)
   const grat = useGraticule();
   const [confirm, setConfirm] = useState(false);
+  /** 修改存着的地图、改过了点返回:问要不要保存 */
+  const [leaving, setLeaving] = useState(false);
   /** 创建以后:1 = 面板滑出、星球展开;2 = 淡出 */
   const [out, setOut] = useState<0 | 1 | 2>(0);
   // 选的是「我的规则」里的一套:那一套调过、改了名(在调规则的大卡里、别的页面里),这个世界跟着用现在的样子(和官方一样 = 不写);
@@ -428,6 +450,32 @@ export function Studio(p: StudioProps) {
   const [originsPage, setOriginsPage] = useState(false);
   /** 左边换成选「规则」的那一页 */
   const [rulesPage, setRulesPage] = useState(false);
+  /** 左边换成选推演插件的那一页 */
+  const [simPage, setSimPage] = useState(false);
+  const simOn = pluginsUiOn();
+  const simNow = useSimNow();
+  const simNames = simNow?.list.map((x) => x.name ?? x.id) ?? [];
+  /** 确认框里列推演插件:选了的(照故事找的不带) */
+  const simLocked = simOn && !found && simNames.length > 0;
+  /** 左边换成选地图插件的那一页 */
+  const [mapPage, setMapPage] = useState(false);
+  const mapNow = useMapNow();
+  const mapNames = mapNow?.list.map((x) => x.name ?? x.id) ?? [];
+  /** 地图插件长不出这张地图(星球上那张卡;改了选的、重新长就收起) */
+  const mapFail = useMapFail();
+  // 手机:卡在最上面,卡片退回「地图」那一页、不拉到最高(不挡着卡)
+  useEffect(() => {
+    if (!mapFail || mapFail.quiet || !p.phone) return;
+    setMapPage(false);
+    setSheetFull(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapFail]);
+  const mapLocked = simOn && !found && mapNames.length > 0;
+  /** 以它为底稿新建、这台对不上原来那张地图用的地图插件:地图照原样放着,要重新长地图的几样(世界参数、编辑地形、让助手改)改不了 */
+  const mapOff = !!mapNow && !mapNow.ready;
+  const offTag = mapNow && !mapNow.ready ? mapOffTag(mapNow.checks) : null;
+  /** 编辑地形、让助手改右边那句:网站关了插件、本机都装着同一版时不说装 */
+  const mapNeed = mapOff && !simOn && mapNow.checks.every((c) => c.status === 'ready') ? '插件关着' : '要先装插件';
   /** 起源页上:星球停住时的样子(圆点按它摆;动着 = null)、底下的提示(点错了的那句和画虚线圈的地方,过几秒收起) */
   const [pinPose, setPinPose] = useState<StillPose | null>(null);
   const [originMsg, setOriginMsg] = useState<{ text: string; x: number; y: number } | null>(null);
@@ -991,6 +1039,8 @@ export function Studio(p: StudioProps) {
     if (name !== p.title) p.onTitle(name);
   };
   const askCreate = () => {
+    // 以它为底稿带过来的推演插件本机没装:先到选推演插件那一页,装上或移出
+    if (simLocked && !simNow?.files) return openSimPage();
     p.onLeaveTerrain();
     commitName();
     mixFlush.current?.();
@@ -1003,6 +1053,8 @@ export function Studio(p: StudioProps) {
     setDrawer(null);
     if (p.phone) setSheetFull(true);
     setRulesPage(false);
+    setSimPage(false);
+    setMapPage(false);
     setNamesPage(true);
   };
   /** 选「规则」的那一页:手机上卡片拉到最高 */
@@ -1013,6 +1065,27 @@ export function Studio(p: StudioProps) {
     setNamesPage(false);
     closeOrigins();
     setRulesPage(true);
+  };
+  /** 选推演插件的那一页:手机上卡片拉到最高 */
+  const openSimPage = () => {
+    setDrawer(null);
+    setStyOpen(false);
+    if (p.phone) setSheetFull(true);
+    setNamesPage(false);
+    closeOrigins();
+    setMapPage(false);
+    setSimPage(true);
+  };
+  /** 选地图插件的那一页:手机上卡片拉到最高 */
+  const openMapPage = () => {
+    setDrawer(null);
+    setStyOpen(false);
+    if (p.phone) setSheetFull(true);
+    setNamesPage(false);
+    setRulesPage(false);
+    closeOrigins();
+    setSimPage(false);
+    setMapPage(true);
   };
   /** 「文明起源」页:星球停转(照手绘图的卷成地球仪),圆点按星球现在的样子摆;手机上卡片拉开 */
   const openOrigins = () => {
@@ -1025,6 +1098,8 @@ export function Studio(p: StudioProps) {
     setOriginOnly(!!o?.only);
     keptOrigins.current = undefined;
     setRulesPage(false);
+    setSimPage(false);
+    setMapPage(false);
     if (p.phone) setSheetFull(true);
     if (image) {
       if (tool.on) setTerrainTool({ on: false });
@@ -1050,6 +1125,8 @@ export function Studio(p: StudioProps) {
     if (p.phone) {
       setNamesPage(false);
       setRulesPage(false);
+      setSimPage(false);
+      setMapPage(false);
     }
     closeOrigins();
     if (tool.on) setTerrainTool({ on: false });
@@ -1135,20 +1212,32 @@ export function Studio(p: StudioProps) {
       : '用这张地图，从第 0 年推演出一个新的文明。地图本身不动。'
     : base
       ? `设定都带过来了，改完存成一个新世界，${base.title}本身不变。`
-      : image
+      : p.editOf && !civStep
+        ? `改的是「${p.editOf.name}」这张地图，改好点「保存修改」。想留着原来那张，到右上「···」里另存一张。`
+        : image
         ? '海和陆地照你的图长，山、河、气候由程序补上。'
         : sysOn
           ? '先定恒星系：恒星是哪一型、有哪些行星。标绿的是宜居的，点开看、放大看地表，挑一颗当母星（「选它当母星」或一直放大进去）。'
           : civStep
           ? '地图定下了。接下来定文明怎么推演：一口气推完，或者从第 0 年起演绎。'
           : '按种子随机生成。地图做好了，可以先保存，也可以接着打造文明。';
+  const editCivs = p.editOf && !civStep ? p.editOf.civs : 0;
+  const introBlock = editCivs ? (
+    <div className="nw-edit-note">
+      <Icon name="info" size={16} />
+      <span>
+        这张地图上已经有 <b>{editCivs} 个文明</b>，它们不跟着变。改好会<b>另存成一张新地图</b>，原来那张和 {editCivs} 个文明都留着。
+      </span>
+    </div>
+  ) : (
+    <div className="nw-intro">{intro0}</div>
+  );
   const isDefault = (Object.keys(DEFAULT_PARAMS) as (keyof WorldParams)[]).every((k) => k === 'seed' || p.params[k] === DEFAULT_PARAMS[k]) && (twoStep || !edits.frontier);
   const presets = usePresets();
   /** 和所选预设不一样的几样(数字用主色写) */
   const changed = changedKeys(presets, presets.chosen, p.params);
-  /** 选了一个预设:参数换成它的(推演年数也是);存了种子的连种子换(以别的世界为底稿时种子不换);存了规则的规则选好那一套(照故事找的锁着) */
+  /** 选了一个预设:参数换成它的;存了种子的连种子换(以别的世界为底稿时种子不换);存了规则的规则选好那一套(照故事找的锁着) */
   const applyPreset = (c: PresetPick) => {
-    if (c.endYear !== years) setEndYear(c.endYear);
     if (rulesOn && !found && c.rules) {
       beforePreset.current ??= { rules: edits.rules, pick: rulesPick };
       const r = takePresetRules(c.rules);
@@ -1235,7 +1324,7 @@ export function Studio(p: StudioProps) {
     </div>
   );
   const slider = (x: (typeof SLIDERS)[number]) => (
-    <ParamSlider key={x.key} s={x} value={p.params[x.key]} changed={changed.has(x.key)} onCommit={(v) => p.onParams({ ...p.params, [x.key]: v })} />
+    <ParamSlider key={x.key} s={x} value={p.params[x.key]} changed={changed.has(x.key)} disabled={mapOff} onCommit={(v) => p.onParams({ ...p.params, [x.key]: v })} />
   );
   // 「拓荒」三样(世界参数里精细度下面):民族扩散、国家扩张,「地形难走程度」点开原地展开八样
   const frontier = edits.frontier;
@@ -1287,7 +1376,7 @@ export function Studio(p: StudioProps) {
           <b>世界参数</b>
         </span>
         {paramsOpen ? (
-          !isDefault && (
+          !isDefault && !mapOff && (
             <span
               className="sb-link"
               role="button"
@@ -1311,13 +1400,13 @@ export function Studio(p: StudioProps) {
         <div className="nw-sliders">
           <div className="ps-row nw-preset">
             <span className="ps-l">预设</span>
-            <PresetPicker params={p.params} endYear={years} rules={edits.rules} onPick={applyPreset} phone={p.phone} />
+            <PresetPicker params={p.params} rules={edits.rules} onPick={applyPreset} phone={p.phone} disabled={mapOff} />
           </div>
           {SLIDERS.slice(0, 3).map(slider)}
           <div className="nw-sub">大陆</div>
           <div className="sb-row static nw-cont" data-param="continents">
             <span className="sb-row-main">数量</span>
-            <ContinentSeg value={p.params.continents} onChange={(n) => p.onParams({ ...p.params, continents: n })} plates={p.params.plates} land={p.params.landFraction} />
+            <ContinentSeg value={p.params.continents} onChange={(n) => p.onParams({ ...p.params, continents: n })} plates={p.params.plates} land={p.params.landFraction} disabled={mapOff} />
           </div>
           {CONT_SLIDERS.map(slider)}
           {/* 本地分支 modern-pace:有「恒星系」那一步的(随机生成)气温由母星离恒星多远定,这里只留降水 */}
@@ -1327,12 +1416,11 @@ export function Studio(p: StudioProps) {
             .map(slider)}
           <div className="nw-sub">精细度</div>
           {SLIDERS.slice(5).map(slider)}
-          {/* 分两步的新建:拓荒、推演年数在第 2 步「文明」里 */}
+          {/* 分两步的新建:拓荒在第 2 步「文明」里 */}
           {!twoStep && (
             <>
               <div className="nw-sub">拓荒</div>
               {frontierRows}
-              <YearsRows />
             </>
           )}
         </div>
@@ -1356,7 +1444,7 @@ export function Studio(p: StudioProps) {
       <span className="sb-row-main">
         <b>编辑地形</b>
       </span>
-      <span className="sb-row-side">{terrainSide(edits, '还没改')}</span>
+      {mapOff ? <span className="sb-row-side nw-map-need">{mapNeed}</span> : <span className="sb-row-side">{terrainSide(edits, '还没改')}</span>}
       <Icon name="chevron" size={14} className="sb-chev" />
     </button>
   );
@@ -1366,7 +1454,7 @@ export function Studio(p: StudioProps) {
       <span className="sb-row-main">
         <b>让助手改</b>
       </span>
-      <span className="sb-row-side">说一句话就行</span>
+      {mapOff ? <span className="sb-row-side nw-map-need">{mapNeed}</span> : <span className="sb-row-side">说一句话就行</span>}
       <Icon name="chevron" size={14} className="sb-chev" />
     </button>
   );
@@ -1381,7 +1469,7 @@ export function Studio(p: StudioProps) {
       <Icon name="chevron" size={14} className="sb-chev" />
     </button>
   );
-  // ---- 第 2 步「文明」:文明种子、推演年数、拓荒(起源、名字、地名风格和原来一样) ----
+  // ---- 第 2 步「文明」:文明种子、拓荒(起源、名字、地名风格和原来一样) ----
   /** 文明种子:没写 = 跟着地图种子 */
   const civSeedNow = cleanCivSeed(edits.civSeed) ?? p.params.seed;
   const [civText, setCivText] = useState(String(civSeedNow));
@@ -1444,23 +1532,6 @@ export function Studio(p: StudioProps) {
       </span>
     </div>
   );
-  const yearsRow = (
-    <>
-      <button className={`sb-row nw-params${yearsOpen ? ' open' : ''}`} data-act="years" aria-expanded={yearsOpen} disabled={!p.ready} onClick={() => setYearsOpen((o) => !o)}>
-        <Icon name="history" size={ico} className="sb-ico" />
-        <span className="sb-row-main">
-          <b>推演年数</b>
-        </span>
-        {!yearsOpen && <span className="sb-row-side">{endYear} 年</span>}
-        <Icon name={yearsOpen ? 'down' : 'chevron'} size={14} className="sb-chev" />
-      </button>
-      {yearsOpen && (
-        <div className="nw-sliders">
-          <YearsRows />
-        </div>
-      )}
-    </>
-  );
   /** 怎么推:一口气推完 / 演绎 */
   const howRow = (
     <div className="sb-row nw-how" data-act="how">
@@ -1506,6 +1577,48 @@ export function Studio(p: StudioProps) {
         <b>规则</b>
       </span>
       <span className="sb-row-side sb-origin">{rulesName}</span>
+      <Icon name="chevron" size={14} className="sb-chev" />
+    </button>
+  );
+  /** 「地图插件」:选上的几个(没选写「不用」),点了左边换成选地图插件的那一页(插件界面开着才有) */
+  const mapPlugRow = simOn && (
+    <button className="sb-row" data-act="map-plugins" disabled={!p.ready} onClick={openMapPage}>
+      <span className="sb-ico">
+        <PuzzleIcon size={ico} />
+      </span>
+      <span className="sb-row-main">
+        <b>地图插件</b>
+      </span>
+      {mapFail ? (
+        <span className="sb-row-side sb-origin nw-map-warn" data-side="map-plugins">
+          <Icon name="warn" size={14} />
+          {mapFail.name}出错了
+        </span>
+      ) : offTag ? (
+        <span className="sb-row-side sb-origin nw-map-off" data-side="map-plugins">
+          <span className="nw-map-names">{mapNames.join('、')}</span>
+          <span className="plg-tag warn">{offTag}</span>
+        </span>
+      ) : (
+        <span className="sb-row-side sb-origin" data-side="map-plugins">
+          {mapNames.length ? mapNames.join('、') : '不用'}
+        </span>
+      )}
+      <Icon name="chevron" size={14} className="sb-chev" />
+    </button>
+  );
+  /** 「推演插件」:选上的几个(没选写「不用」),点了左边换成选推演插件的那一页(插件界面开着才有) */
+  const simRow = simOn && (
+    <button className="sb-row" data-act="sim-plugins" onClick={openSimPage}>
+      <span className="sb-ico">
+        <PuzzleIcon size={ico} />
+      </span>
+      <span className="sb-row-main">
+        <b>推演插件</b>
+      </span>
+      <span className="sb-row-side sb-origin" data-side="sim-plugins">
+        {simNames.length ? simNames.join('、') : '不用'}
+      </span>
       <Icon name="chevron" size={14} className="sb-chev" />
     </button>
   );
@@ -1591,6 +1704,8 @@ export function Studio(p: StudioProps) {
   ) : (
     <div className="nw-note">文明种子决定民族、国家和名字怎么长出来。同一张地图换一个文明种子，就是另一个文明。</div>
   );
+  /** 以它为底稿新建、这台对不上原来那张地图用的地图插件时那一块(星球那一组下面、编辑地形面板顶上) */
+  const mapOffNote = (where: 'studio' | 'terrain') => mapOff && <MapOffHost where={where} phone={p.phone} plugins={simOn} onRegrow={() => p.onMaps?.()} />;
   const leftNote = locked && srcName && <div className="nw-note">{srcName}里的国家、人物、你的干预、标记、改过的名字和地形大事都不带过来。</div>;
   const noCivHint = p.noCiv && <div className="nw-note warn">{image ? '这颗星球长不出文明，多画些陆地试试' : '这颗星球长不出文明，换一颗或调大陆地比例'}</div>;
   const baseRows = base && (
@@ -1623,6 +1738,14 @@ export function Studio(p: StudioProps) {
   const moreMenu = (
     <div className="nw-more-wrap">
       <PopMenu className="sb-pill sb-more" icon={<Icon name="more" size={17} />} title="更多" act="world-more" align="right">
+        {p.editOf && !p.editOf.civs && p.onSaveMapAsNew && (
+          <>
+            <MenuItem act="save-map-new" disabled={p.busy || !p.ready || out > 0 || importing || (image && !applied) || !!mapFail} onClick={p.onSaveMapAsNew}>
+              另存一张新地图
+            </MenuItem>
+            <MenuSep />
+          </>
+        )}
         <AiSettingsItem onClick={() => openAiSettings()} />
         <MenuSep />
         <MenuItem icon={<Icon name="log" size={16} />} act="diag" onClick={openDiag}>
@@ -1642,7 +1765,12 @@ export function Studio(p: StudioProps) {
       </PopMenu>
     </div>
   );
-  const heading = locked ? '打造文明' : base ? `以${base.title}为底稿新建` : image ? '照手绘图新建' : '新建世界';
+  const heading = locked ? '打造文明' : base ? `以${base.title}为底稿新建` : p.editOf ? '修改地图' : image ? '照手绘图新建' : '新建世界';
+  /** 左上返回:修改存着的地图、改过了先问一句 */
+  const goBack = () => {
+    if (p.back?.leave?.dirty()) setLeaving(true);
+    else p.back?.onClick();
+  };
   /** 第 1 步 → 第 2 步:改地形、助手、地名风格和起源那两页都收起;星球底下换一句提示 */
   const toCiv = () => {
     setDrawer(null);
@@ -1651,6 +1779,8 @@ export function Studio(p: StudioProps) {
     closeAssistant();
     setNamesPage(false);
     setRulesPage(false);
+    setSimPage(false);
+    setMapPage(false);
     closeOrigins();
     setSheetFull(false);
     setCivStep(true);
@@ -1660,9 +1790,10 @@ export function Studio(p: StudioProps) {
     setDrawer(null);
     setNamesPage(false);
     setRulesPage(false);
+    setSimPage(false);
+    setMapPage(false);
     closeOrigins();
     setSheetFull(false);
-    setYearsOpen(false);
     setFrontierOpen(false);
     setCivStep(false);
     setTip(false);
@@ -1689,7 +1820,7 @@ export function Studio(p: StudioProps) {
       </button>
     ) : (
       p.back && (
-        <button className="nw-back" data-act="back" onClick={p.back.onClick}>
+        <button className="nw-back" data-act="back" onClick={goBack}>
           <Icon name="back" size={18} />
           {p.back.label}
         </button>
@@ -1738,17 +1869,27 @@ export function Studio(p: StudioProps) {
     </button>
   );
   const createBtn = (
-    <button className="nw-create" data-act="create-world" disabled={p.busy || !p.ready || out > 0 || importing || (image && !applied)} onClick={askCreate}>
+    <button className="nw-create" data-act="create-world" disabled={p.busy || !p.ready || out > 0 || importing || (image && !applied) || !!mapFail} onClick={askCreate}>
       {base ? '创建新世界' : step2 ? (stepHow ? '开始演绎' : outlineHow ? '建好，先写大纲' : found ? `建好，停在第 ${found.year} 年` : '开始推演') : '创建世界'}
     </button>
+  );
+  const saveMapLabel = p.editOf ? (p.editOf.civs ? '存成新地图' : '保存修改') : '保存地图';
+  /** 照手绘图新建底部:「保存地图」「创建世界」 */
+  const imageBtns = (
+    <div className="st-foot-2">
+      <button className="nw-create alt" data-act="save-map" disabled={p.busy || !p.ready || out > 0 || importing || (image && !applied) || !!mapFail} onClick={() => p.onSaveMap()}>
+        {saveMapLabel}
+      </button>
+      {createBtn}
+    </div>
   );
   /** 第 1 步底部:「保存地图」「打造文明 ›」 */
   const mapBtns = (
     <div className="st-foot-2">
-      <button className="nw-create alt" data-act="save-map" disabled={p.busy || !p.ready || out > 0} onClick={() => p.onSaveMap()}>
-        保存地图
+      <button className="nw-create alt" data-act="save-map" disabled={p.busy || !p.ready || out > 0 || !!mapFail} onClick={() => p.onSaveMap()}>
+        {saveMapLabel}
       </button>
-      <button className="nw-create" data-act="to-civ" disabled={p.busy || !p.ready || out > 0} onClick={toCiv}>
+      <button className="nw-create" data-act="to-civ" disabled={p.busy || !p.ready || out > 0 || !!mapFail} onClick={toCiv}>
         {p.phone ? '地图做好了，下一步' : '打造文明 ›'}
       </button>
     </div>
@@ -1765,14 +1906,16 @@ export function Studio(p: StudioProps) {
       {p.phone ? '恒星系定好了，下一步' : '定下恒星系 ›'}
     </button>
   );
-  const footBtn = sysOn ? sysBtn : twoStep && !civStep ? mapBtns : createBtn;
+  const footBtn = sysOn ? sysBtn : twoStep && !civStep ? mapBtns : image && !base && mapEditOn() ? imageBtns : createBtn;
   const mixShown = namesPage && !tool.on && !peek;
   const rpShown = rulesOn && rulesPage && !tool.on && !peek && !mixShown;
   /** 文明起源按第 0 年的州看(有地形大事时是大事以前的,见 origins.ts 的 originCiv) */
   const ogRaw = p.civ ?? p.raw;
   const ogCiv = ogRaw && originCiv(ogRaw);
-  const ogShown = originsOn && !mixShown && !rpShown;
-  const pageShown = mixShown || ogShown || rpShown;
+  const spShown = simOn && simPage && !tool.on && !peek && !mixShown && !rpShown;
+  const mpShown = simOn && mapPage && !tool.on && !peek && !mixShown && !rpShown && !spShown;
+  const ogShown = originsOn && !mixShown && !rpShown && !spShown && !mpShown;
+  const pageShown = mixShown || ogShown || rpShown || spShown || mpShown;
   const mixPage = mixShown ? (
     <NameMixPage backLabel={heading} onBack={() => setNamesPage(false)} civ={p.raw} busy={p.busy} ready={p.ready} phone={p.phone} flush={mixFlush} />
   ) : rpShown ? (
@@ -1784,6 +1927,10 @@ export function Studio(p: StudioProps) {
       onBack={() => setRulesPage(false)}
       onCollapse={p.phone ? undefined : () => setCollapsed(true)}
     />
+  ) : spShown ? (
+    <SimPickHost phone={p.phone} onBack={() => setSimPage(false)} onCollapse={p.phone ? undefined : () => setCollapsed(true)} />
+  ) : mpShown ? (
+    <MapPickHost phone={p.phone} worldId={mapFail?.worldId ?? mapNow?.id} onBack={() => setMapPage(false)} onChange={() => p.onMaps?.()} onCollapse={p.phone ? undefined : () => setCollapsed(true)} />
   ) : (
     ogShown && (
       <OriginsPage
@@ -1849,14 +1996,17 @@ export function Studio(p: StudioProps) {
           </div>
         ),
       )}
-      {stepGroup(2, '用笔修改', <TerrainPanel disabled={p.busy} phone={p.phone} mode="image" extra={aiOn && askRow} />)}
+      {stepGroup(2, '用笔修改', <TerrainPanel disabled={p.busy} phone={p.phone} mode="image" extra={aiOn && askRow} locked={mapOffNote('terrain')} />)}
       {stepGroup(
         3,
         '参数和名字',
         <>
-          <StepParams params={p.params} onParams={p.onParams} disabled={p.busy} />
+          <StepParams params={p.params} onParams={p.onParams} disabled={p.busy || mapOff} />
+          {mapPlugRow}
+          {mapOffNote('studio')}
           {rerollRow}
           {rulesRow}
+          {simRow}
           {originsRow}
           <div className="sk-name">{nameField}</div>
           {mixRow}
@@ -1895,17 +2045,20 @@ export function Studio(p: StudioProps) {
           {outlineNote}
           {found ? (
             <>
-              {stepHow ? advRow : lockedRow('years-found', '推演年数', `${endYear} 年`)}
+              {stepHow && advRow}
               {lockedRow('frontier-found', '拓荒', '和找的时候一样')}
               {lockedRow('origins-found', '文明起源', '和找的时候一样')}
               {lockedRow('calamity-found', '天灾', '和找的时候一样')}
               {rulesOn && lockedRow('rules-found', '规则', '和找的时候一样')}
+              {simOn && lockedRow('maps-found', '地图插件', '不用（找的时候没带插件）')}
+              {simOn && lockedRow('sims-found', '推演插件', '不用（找的时候没带插件）')}
             </>
           ) : (
             <>
-              {stepHow ? advRow : yearsRow}
+              {stepHow && advRow}
               {calamityRow}
               {!compact && rulesRow}
+              {!compact && simRow}
             </>
           )}
           {found ? null : compact ? (
@@ -1913,7 +2066,7 @@ export function Studio(p: StudioProps) {
               <span className="sb-row-main">
                 <b>更多设定</b>
               </span>
-              <span className="sb-row-side">{rulesOn ? '规则、拓荒、起源、地名' : '拓荒、起源、地名'}</span>
+              <span className="sb-row-side">{[rulesOn && '规则', simOn && '推演插件', '拓荒、起源、地名'].filter(Boolean).join('、')}</span>
               <Icon name="chevron" size={14} className="sb-chev" />
             </button>
           ) : (
@@ -1939,7 +2092,7 @@ export function Studio(p: StudioProps) {
     </>
   );
   const settings = tool.on ? (
-    <TerrainPanel disabled={p.busy} phone={p.phone} />
+    <TerrainPanel disabled={p.busy} phone={p.phone} locked={mapOffNote('terrain')} />
   ) : sysOn ? (
     <section className="sb-sec">
       <div className="sb-sec-head">
@@ -1961,8 +2114,10 @@ export function Studio(p: StudioProps) {
         <div className="sb-group">
           {seedRow}
           {!peek && paramsRow}
+          {!peek && mapPlugRow}
           {finderRow}
         </div>
+        {!peek && mapOffNote('studio')}
         {!peek && noCivHint}
       </section>
       {!peek && (
@@ -1986,6 +2141,7 @@ export function Studio(p: StudioProps) {
           <div className="sb-group">
             {calamityRow}
             {rulesRow}
+            {simRow}
             {originsRow}
           </div>
         </section>
@@ -2013,6 +2169,8 @@ export function Studio(p: StudioProps) {
         if (sheetFull) {
           setNamesPage(false);
           setRulesPage(false);
+          setSimPage(false);
+          setMapPage(false);
           closeOrigins();
         }
         setSheetFull(!sheetFull);
@@ -2031,7 +2189,7 @@ export function Studio(p: StudioProps) {
         {!pageShown && (
           <div className="sk-phd">
             {p.back && (
-              <button className="sk-bk" data-act="back" aria-label={`返回${p.back.label}`} onClick={p.back.onClick}>
+              <button className="sk-bk" data-act="back" aria-label={`返回${p.back.label}`} onClick={goBack}>
                 <Icon name="back" size={20} />
               </button>
             )}
@@ -2044,7 +2202,7 @@ export function Studio(p: StudioProps) {
       </section>
     );
   } else if (p.phone) {
-    // 第 2 步「文明」:卡片没拉开时也是一整组(文明种子、推演年数、更多设定、名字),不是只露一行
+    // 第 2 步「文明」:卡片没拉开时也是一整组(文明种子、天灾、更多设定、名字),不是只露一行
     const civPeek = step2 && !sheetFull;
     left = (
       <section
@@ -2068,7 +2226,7 @@ export function Studio(p: StudioProps) {
                 </div>
               )}
               {!peek && !tool.on && !civPeek && stepper}
-              {(!peek || step2) && !tool.on && <div className="nw-intro">{intro0}</div>}
+              {(!peek || step2) && !tool.on && introBlock}
               {settings}
             </>
           )}
@@ -2093,7 +2251,7 @@ export function Studio(p: StudioProps) {
                 {moreMenu}
               </div>
               {!tool.on && stepper}
-              {(image || !tool.on) && <div className="nw-intro">{intro0}</div>}
+              {(image || !tool.on) && introBlock}
               {image ? imageSteps : settings}
             </>
           )}
@@ -2385,6 +2543,21 @@ export function Studio(p: StudioProps) {
           }}
         />
       )}
+      {mapFail && !mapFail.quiet && !out && (
+        <div className={`mf-wrap${p.phone ? ' ph' : ''}`} style={p.phone ? undefined : { left: box.x + box.w / 2, top: box.y + box.h / 2 }}>
+          <Suspense fallback={null}>
+            <MapFailCard
+              f={mapFail}
+              onPick={openMapPage}
+              onDrop={() =>
+                void import('../plugins/mapWorld').then(async (m) => {
+                  if (await m.chooseMaps(mapFail.worldId, m.chosenMaps(mapFail.worldId).filter((c) => c.id !== mapFail.plugin))) p.onMaps?.();
+                })
+              }
+            />
+          </Suspense>
+        </div>
+      )}
       {viewSaved && !out && (
         <div className="st-cap st-tip st-def-tip" style={!p.phone ? { left: box.x + box.w / 2 } : undefined} data-act="default-view-tip">
           {viewSaved.text}
@@ -2411,6 +2584,41 @@ export function Studio(p: StudioProps) {
       {imageCap}
       {ogTip}
       {tool.on && (!image || (p.phone && !importing)) && <TerrainCaption phone={p.phone} />}
+      {leaving && p.back?.leave && (
+        <div className="st-scrim" onPointerDown={stop} onClick={() => setLeaving(false)}>
+          <div className="st-dlg" role="alertdialog" aria-modal="true" aria-labelledby="st-leave-title" onClick={stop}>
+            <h2 id="st-leave-title">改的还没保存</h2>
+            <p>{p.editOf?.civs ? '要把改过的样子存成一张新地图吗？' : `要把改过的样子存进「${p.editOf?.name ?? '这张地图'}」吗？`}</p>
+            <div className="st-dlg-btns three">
+              <button className="st-b2" data-act="leave-stay" onClick={() => setLeaving(false)}>
+                接着改
+              </button>
+              <button
+                className="st-b2"
+                data-act="leave-discard"
+                onClick={() => {
+                  setLeaving(false);
+                  p.back?.leave?.discard();
+                }}
+              >
+                不保存
+              </button>
+              <button
+                className="st-b1"
+                data-act="leave-save"
+                autoFocus
+                disabled={p.busy || !p.ready || out > 0 || importing || !!mapFail}
+                onClick={() => {
+                  setLeaving(false);
+                  p.onSaveMap();
+                }}
+              >
+                {saveMapLabel}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {confirm && (
         <div className="st-scrim" onPointerDown={stop} onClick={() => setConfirm(false)}>
           <div className="st-dlg" role="alertdialog" aria-modal="true" aria-labelledby="st-dlg-title" onClick={stop}>
@@ -2421,7 +2629,7 @@ export function Studio(p: StudioProps) {
               {step2 ? (nameNow ? `开始${verb}「${nameNow}」？` : `开始${verb}这个文明？`) : nameNow ? `创建「${nameNow}」？` : '创建这个世界？'}
             </h2>
             <p>
-              {step2 ? `开始${verb}以后` : '创建以后，这颗星球的样子就定下来了'}，下面{LOCK_COUNT[4 + (step2 ? 1 : 0) + (yearsLocked ? 1 : 0) + (frontier ? 1 : 0) + (calamity ? 1 : 0) + (edits.rules ? 1 : 0) + (originN ? 1 : 0)]}样不能再改：
+              {step2 ? `开始${verb}以后` : '创建以后，这颗星球的样子就定下来了'}，下面{LOCK_COUNT[4 + (step2 ? 1 : 0) + (frontier ? 1 : 0) + (calamity ? 1 : 0) + (edits.rules ? 1 : 0) + (simLocked ? 1 : 0) + (mapLocked ? 1 : 0) + (originN ? 1 : 0)]}样不能再改：
             </p>
             <div className="sb-group">
               {image ? (
@@ -2452,6 +2660,17 @@ export function Studio(p: StudioProps) {
                 </span>
                 <span className="sb-row-side">{paramsSide(p.params)}</span>
               </div>
+              {mapLocked && (
+                <div className="sb-row static">
+                  <Icon name="lock" size={16} className="sb-ico" />
+                  <span className="sb-row-main">
+                    <b>地图插件</b>
+                  </span>
+                  <span className="sb-row-side sb-origin" data-confirm="map-plugins">
+                    {mapNames.join('、')}
+                  </span>
+                </div>
+              )}
               {step2 && (
                 <div className="sb-row static">
                   <Icon name="lock" size={16} className="sb-ico" />
@@ -2460,17 +2679,6 @@ export function Studio(p: StudioProps) {
                   </span>
                   <span className="sb-row-side" data-confirm="civ-seed">
                     {civSeedNow}
-                  </span>
-                </div>
-              )}
-              {yearsLocked && (
-                <div className="sb-row static">
-                  <Icon name="lock" size={16} className="sb-ico" />
-                  <span className="sb-row-main">
-                    <b>推演年数</b>
-                  </span>
-                  <span className="sb-row-side" data-confirm="end-year">
-                    {endYear} 年
                   </span>
                 </div>
               )}
@@ -2504,6 +2712,17 @@ export function Studio(p: StudioProps) {
                   </span>
                   <span className="sb-row-side sb-origin" data-confirm="rules">
                     {ruleSetLabel(edits.rules)}
+                  </span>
+                </div>
+              )}
+              {simLocked && (
+                <div className="sb-row static">
+                  <Icon name="lock" size={16} className="sb-ico" />
+                  <span className="sb-row-main">
+                    <b>推演插件</b>
+                  </span>
+                  <span className="sb-row-side sb-origin" data-confirm="sim-plugins">
+                    {simNames.join('、')}
                   </span>
                 </div>
               )}

@@ -85,6 +85,20 @@
   white-space: nowrap;
   vertical-align: 2px;
 }
+.plg-tag .icon {
+  flex: none;
+  margin-right: 3px;
+}
+.plg-hd h3 .plg-tag + .plg-tag {
+  margin-left: 4px;
+}
+.plg-pick {
+  flex: none;
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
 .plg-tag.ok {
   background: rgba(46, 154, 88, 0.13);
   color: #23804a;
@@ -300,6 +314,23 @@
   display: block;
   font-size: 12px;
   color: var(--ink-2);
+}
+.plg-sim .plg-row .k {
+  flex: none;
+  width: 112px;
+  color: var(--ink-2);
+}
+.plg-sim .plg-row .v {
+  flex: 1;
+  margin-left: 0;
+  text-align: left;
+}
+.phone .plg-sim .plg-row {
+  min-height: 36px;
+  padding: 7px 12px;
+}
+.phone .plg-sim .plg-row .k {
+  width: 76px;
 }
 .plg-kv {
   display: grid;
@@ -932,7 +963,148 @@
 }
 .plg-devc-h .plg-btn {
   flex: none;
+}
+.plg-devc-h b + * {
   margin-left: auto;
+}
+/* 试推的时候:按钮换成进度条和「停」 */
+.plg-try {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 170px;
+}
+.plg-try-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--btn);
+  overflow: hidden;
+}
+.plg-try-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s;
+}
+/* 试推完:每个插件一行 */
+.plg-tt {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+.plg-tt th {
+  padding: 3px 6px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+.plg-tt td {
+  padding: 4px 6px;
+  border-top: 1px solid var(--line);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.plg-tt th:first-child,
+.plg-tt td:first-child {
+  text-align: left;
+  white-space: normal;
+}
+.plg-devc-n {
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+/* 试生成(地图插件):两张小图并排、两张表并排 */
+.plg-devc.map:not(.phone) {
+  width: 560px;
+}
+.plg-thumbs {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.plg-thumbs figure {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.plg-thumb {
+  height: 104px;
+  border-radius: 6px;
+  background: var(--btn);
+  overflow: hidden;
+  box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.2);
+}
+.plg-devc.phone .plg-thumb {
+  height: 78px;
+}
+.plg-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.plg-thumbs figcaption {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.plg-devc .plg-lk {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+.plg-devc-h b + .plg-tag {
+  flex: none;
+  margin-left: 0;
+}
+.plg-devc-h b + .plg-tag + * {
+  margin-left: auto;
+}
+.plg-two {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+.plg-two > table {
+  flex: 1;
+  min-width: 0;
+  margin-top: 6px;
+}
+.plg-tt.plg-gen td:nth-child(2),
+.plg-tt.plg-gen th:nth-child(2) {
+  text-align: left;
+}
+.plg-tt td.slow {
+  color: #8f5d07;
+  font-weight: 600;
+}
+.plg-tt td.d {
+  color: var(--ink-2);
+}
+.plg-chk {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 12.5px;
+}
+.plg-chk .icon {
+  flex: none;
+}
+.plg-chk.ok .icon {
+  color: var(--ok);
+}
+.plg-chk.bad {
+  color: #c2372e;
 }
 .plg-devc-h .plg-x {
   margin: 0 -6px 0 -2px;
@@ -981,6 +1153,9 @@
 }
 .plg-logs .error {
   color: #c2372e;
+}
+.plg-logs .site span:nth-child(2) {
+  color: #8f5d07;
 }
 .plg-devc-f {
   display: flex;
@@ -1041,8 +1216,12 @@
 [data-theme='dark'] .plg-logs .warn {
   color: var(--warn);
 }
-[data-theme='dark'] .plg-logs .error {
+[data-theme='dark'] .plg-logs .error,
+[data-theme='dark'] .plg-chk.bad {
   color: var(--err);
+}
+[data-theme='dark'] .plg-logs .site span:nth-child(2) {
+  color: var(--warn);
 }
 
 /* ---- 作品墙上有新版、更新框里「这一版」 ---- */
@@ -1138,4 +1317,280 @@
 }
 .phone .plg-newer {
   margin: 12px 16px 0;
+}
+
+/* ==== 新建世界里选推演插件的那一页(SimPick.tsx;和选规则那一页同一种,换掉左边) ==== */
+.sp {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sp-sec {
+  display: flex;
+  align-items: baseline;
+  padding: 0 4px;
+  margin-bottom: -4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+.sp-sec span {
+  margin-left: auto;
+  font-weight: 400;
+}
+.sp-grp {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--btn);
+  overflow: hidden;
+}
+.sp-item + .sp-item,
+.sp-grp > .sp-row + .sp-row {
+  border-top: 0.5px solid var(--line);
+}
+.sp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+}
+.sp-row.dis .sp-nm,
+.sp-row.dis .plg-pi {
+  opacity: 0.45;
+}
+.sp-nm {
+  flex: 1;
+  min-width: 0;
+}
+.sp-nm b {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sp-nm small {
+  display: block;
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-2);
+}
+.sp-grip,
+.sp-rm,
+.sp-add,
+.sp-tog,
+.sp-lnk,
+.sp-more {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.studio .sp-grip {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 28px;
+  margin: 0 -4px 0 -2px;
+  padding: 0;
+  color: var(--ink-3);
+  cursor: grab;
+  touch-action: none;
+}
+.sp-grip:active {
+  cursor: grabbing;
+}
+.sp-ord {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: rgba(118, 118, 128, 0.4);
+  font-size: 11px;
+  font-weight: 700;
+}
+.sp-rm,
+.sp-add {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-right: -4px;
+  padding: 0;
+}
+.studio .sp-rm {
+  color: var(--err);
+}
+.studio .sp-add {
+  color: var(--accent);
+}
+.studio .sp-add:disabled {
+  color: var(--ink-3);
+  cursor: default;
+}
+.studio .sp-tog {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 2px;
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--accent);
+  white-space: nowrap;
+}
+.sp-slh {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 12px 6px 40px;
+  border-top: 0.5px solid var(--line);
+  background: rgba(0, 0, 0, 0.12);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.sp-slh .sp-lnk:first-of-type {
+  margin-left: auto;
+}
+.studio .sp-lnk {
+  padding: 0;
+  font-size: 12px;
+  color: var(--accent);
+}
+.sp .param-slider.sp-sl {
+  padding: 6px 12px 10px 40px;
+  border-top: 0.5px solid var(--line);
+  border-bottom: 0;
+  background: rgba(0, 0, 0, 0.12);
+  font-size: 13px;
+  font-weight: 600;
+}
+.sp-def {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.sp-info {
+  display: flex;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(118, 118, 128, 0.18);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.sp-info > .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--ink-2);
+}
+.sp-info > span > span {
+  display: block;
+}
+.studio .sp-more {
+  align-self: flex-start;
+  padding: 0 4px;
+  font-size: 13px;
+  color: var(--accent);
+}
+.sp-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 16px 14px;
+  border-radius: 10px;
+  background: var(--btn);
+  text-align: center;
+}
+.sp-empty b {
+  font-size: 14.5px;
+}
+.sp-empty span {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-2);
+  text-align: left;
+}
+.st-in .nw-intro.sp-intro {
+  margin: 4px 0 4px;
+  line-height: 1.6;
+}
+.sp-note {
+  margin: -4px 4px 0;
+  line-height: 1.6;
+}
+.studio .sp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 34px;
+  margin-top: 4px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--btn);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.studio .sp-btn:hover {
+  background: var(--hover-bg);
+}
+/* 手机:字大一号 */
+.st-sheet .sp-nm b {
+  font-size: 15.5px;
+}
+.st-sheet .sp-nm small,
+.st-sheet .sp-tog {
+  font-size: 13.5px;
+}
+.st-sheet .sp-row {
+  padding: 11px 14px;
+}
+.st-sheet .sp-sec {
+  font-size: 14px;
+}
+.st-sheet .sp-info,
+.st-sheet .sp-more {
+  font-size: 14px;
+}
+
+/* 世界用的推演插件没装时问的窗(SimAsk.tsx):一个插件一行 */
+.sim-ask-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+.sim-ask-it {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--btn);
+}
+.sim-ask-it b {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.sim-ask-it small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink-2);
 }

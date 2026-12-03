@@ -75,6 +75,7 @@ import type { UnrestRuleConsts } from './stateTables';
 import { claimants, murderedAt } from './royals';
 import { anySlump, inSlump, pandemicModelOf } from './pandemicState';
 import { royalSeg } from './regime';
+import { oddsTimes } from './influence';
 import type { CivModule } from './modules';
 import { Ev } from './events';
 import { civApi } from './api';
@@ -376,7 +377,9 @@ function hook(sim: CivSim, um: UnrestModel, world: World, calamity: Calamity | u
     const sons = claimants(pm.knobs, pm.rbase, pm.rtag[pid], R, P, t);
     if (!sons.length) return;
     const u = api.politics.unrest?.(P, t) ?? 0;
-    const odds = CLAIM_ODDS * (1 + CLAIM_MORE * (sons.length - 1)) * fexp(CLAIM_K * (u - CLAIM_U0));
+    const odds0 = CLAIM_ODDS * (1 + CLAIM_MORE * (sons.length - 1)) * fexp(CLAIM_K * (u - CLAIM_U0));
+    const oddsIn = sim.influence?.get('claim.odds');
+    const odds = oddsIn ? oddsTimes(odds0, oddsIn, pid) : odds0;
     const tag = pm.ptag[pid];
     if (keyed(um.base, tag, k, U_CLAIM) >= odds / (1 + odds)) return;
     // 起事的州:离国都远、有城、不是国都、不是永久划给它的州(加一点随机)
@@ -424,10 +427,11 @@ function hook(sim: CivSim, um: UnrestModel, world: World, calamity: Calamity | u
     // 「天灾」多 / 很多时几率 × CalamityRates.famine(平常照旧)
     const centres: number[] = [];
     const more = calamityRates(calamity)?.famine;
+    const famineIn = sim.influence?.get('famine.odds');
     for (let r = 0; r < R; r++) {
       if (springOf[r] !== h || pm.cityOf[r] < 0 || culture[r] < 0) continue;
       const odds = more ? (CLIMATE[reg.biome[r]] * more) / CLUSTER_PER : CLIMATE[reg.biome[r]] / CLUSTER_PER;
-      if (keyed4(um.base, k, reg.seat[r], 0, U_CENTER) < odds) centres.push(r);
+      if (keyed4(um.base, k, reg.seat[r], 0, U_CENTER) < (famineIn ? odds * famineIn[r] : odds)) centres.push(r);
     }
     if (!centres.length) return;
     const soil = api.dev.soilNow?.();
@@ -486,7 +490,7 @@ function hook(sim: CivSim, um: UnrestModel, world: World, calamity: Calamity | u
         const ek = relief * (er < 5 ? 1 : FAMINE_ERA_KEEP[Math.min(FAMINE_ERA_KEEP.length - 1, Math.floor(er))]);
         const odds = (nw ? Math.max(ek, 0.5) * 3 : ek) * sev * (1 - HOP_FADE * hop[r]) * CLIMATE[reg.biome[r]] * (P_BASE + P_FULL * f2 * f2) * (soil ? 1 + SOIL_W * (1 - soil[r]) : 1);
         const tag = reg.seat[r];
-        if (keyed4(um.base, k, tag, c, U_HIT) >= odds) continue;
+        if (keyed4(um.base, k, tag, c, U_HIT) >= (famineIn ? odds * famineIn[r] : odds)) continue;
         const lk = er < 5 ? 1 : nw ? 0.6 : FAMINE_LOSS_KEEP[Math.min(FAMINE_LOSS_KEEP.length - 1, Math.floor(er))];
         const loss = lk * (LOSS[0] + (LOSS[1] - LOSS[0]) * Math.min(1, 0.5 * odds + 0.5 * keyed4(um.base, k, tag, c, U_LOSS)));
         (s.sacks ??= []).push({ year: t, loss: Math.round(loss * 1000) / 1000, cause: 'famine' });
@@ -522,7 +526,9 @@ function hook(sim: CivSim, um: UnrestModel, world: World, calamity: Calamity | u
     // 本地分支 modern-pace 第三十一轮:近现代国家有赈济和警察,饥民起事少得多;地球联邦再减半
     const erR = eraNowAt(sim, pm.settlements[capitalAt(P, t)].region);
     const keepR = erR < 5 ? 1 : [0.7, 0.4, 0.15, 0.08][Math.min(3, Math.floor(erR) - 5)];
-    const odds = REVOLT_ODDS * fexp(REVOLT_K * (u - REVOLT_U0)) * Math.min(1, list.length / 3) * keepR * (P.federation !== undefined ? 0.8 : 1);
+    const odds0 = REVOLT_ODDS * fexp(REVOLT_K * (u - REVOLT_U0)) * Math.min(1, list.length / 3) * keepR * (P.federation !== undefined ? 0.8 : 1);
+    const oddsIn = sim.influence?.get('revolt.odds');
+    const odds = oddsIn ? oddsTimes(odds0, oddsIn, pid) : odds0;
     if (keyed(um.base, pm.ptag[pid], k, U_REVOLT) >= odds / (1 + odds)) return false;
     const capR = pm.settlements[capitalAt(P, t)].region;
     // 起事的州:灾最重的、不是国都、有城、不是永久划给它的州(阶段 4 干预)
@@ -613,7 +619,9 @@ function hook(sim: CivSim, um: UnrestModel, world: World, calamity: Calamity | u
     const fed = P.federation !== undefined && !wv;
     const u = api.politics.unrest!(P, t) + (fed ? 0 : HEG_W * Math.min(1, Math.max(0, (share - HEG_0) / HEG_SPAN))) + (wv ? WINTER_U * wv.sev : 0);
     // 第七十六轮:联邦大崩解的机会 0.1 → 0.5(用户"太美好了")
-    const odds = COLLAPSE_ODDS * fexp(COLLAPSE_K * (u - COLLAPSE_U0)) * (fed ? 0.5 : 1);
+    const odds0 = COLLAPSE_ODDS * fexp(COLLAPSE_K * (u - COLLAPSE_U0)) * (fed ? 0.5 : 1);
+    const oddsIn = sim.influence?.get('collapse.odds');
+    const odds = oddsIn ? oddsTimes(odds0, oddsIn, pid) : odds0;
     if (keyed(um.base, pm.ptag[pid], k, U_COLLAPSE) >= odds / (1 + odds)) return false;
     return collapse(P, k, t);
   };

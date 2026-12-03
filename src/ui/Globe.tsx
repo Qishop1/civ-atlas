@@ -99,7 +99,7 @@ import {
 } from '../render/civ/highlight';
 import { drawCivFill, type CivDrawParams, type CivShow } from '../render/civ/overlay';
 import { drawPluginOver } from '../render/pluginLayer';
-import { currentShown, pluginLayers } from './plugins/layerState';
+import { pluginLayers, shownPaint } from './plugins/layerState';
 import { borderLines } from '../render/civ/borders';
 import { vassalTies } from '../render/civ/vassals';
 import { routeLines } from '../render/civ/routes';
@@ -1176,7 +1176,7 @@ export function Globe({ world, raster, civ, geo, style, layer, look = 'classic',
     const cp = civParamsOf(p);
     const globeInk = !!cp && !cp.fast && globeTex;
     // 插件的地块图层盖在国土色块上面(和平面主图一样),一起放进这张贴图
-    const shown = currentShown()?.cells;
+    const shown = cp ? shownPaint(cp.year) : shownPaint();
     const plg = shown && shown.values.length === p.world.mesh.n ? shown : null;
     const ck = cp ? [cp.world, cp.raster, cp.civ, cp.style, cp.year, cp.show, cp.fast, globeInk, cp.faithFocus, cp.cultureFocus, plg] : [p.world, p.raster, plg];
     if (!sameKey(s.civTex.key, ck)) {
@@ -1957,7 +1957,7 @@ export function Globe({ world, raster, civ, geo, style, layer, look = 'classic',
   // ---- 编年史点一条:事发地不在球的正面中间,就把球转过去(走短边) ----
   const hlStamp = hl?.stamp;
   useEffect(() => {
-    if (!hl || !civ || civ.regions.of.length !== world.mesh.n) return;
+    if (!hl || hl.still || !civ || civ.regions.of.length !== world.mesh.n) return;
     const b = highlightBox(world, civ, highlightMarks(civ, hl));
     if (!b) return;
     const [lon, lat] = worldToLonLat((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, world.width, world.height);

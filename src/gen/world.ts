@@ -12,7 +12,7 @@
  * 没有地形修改、没有草图时结果逐字节不变。
  */
 import type { ReaderVersions } from './readers/versions';
-import { blurField, buildMesh, type Mesh } from './mesh';
+import { blurField, buildMesh, components, type Mesh } from './mesh';
 import { buildTectonics, type Tectonics } from './tectonics';
 import { erodeSteps, drainage, accumulate } from './erosion';
 import { computeClimate, type ClimateParams } from './climate';
@@ -40,9 +40,11 @@ import {
   riversAt,
   volcanoPeaks,
 } from './terrainEdits';
-import { sketchUsed, type Sketch } from './sketch';
+import { SKETCH_LAND, sketchCells, sketchUsed, type Sketch } from './sketch';
+import { greyRise, heightAt } from './sketchHeights';
 import { samePlates } from './plateEdits';
 import { DEFAULT_PARAMS, type WorldParams } from './params';
+import { climateHooks, hasStage, heightHooks, layerHooks, mapPluginKeys, mapStageNote, runoffHooks, seaIceHooks, type MapLayer, type MapPlugin } from './mapHooks';
 
 // 生成参数和默认值在 params.ts(存档、网址只用到它们,不用带上整套生成代码)
 export { DEFAULT_PARAMS, type WorldParams } from './params';
@@ -114,11 +116,10 @@ export interface World {
   rivers: River[];
   /** 侵蚀过程快照(米),用于"看世界长出来"回放 */
   history: Float32Array[];
-  /**
-   * 最高海拔(米),山名、山峰符号的门槛按它定:陆地的最高处;改过地形、画了草图的世界(草图改了板块的除外)
-   * 照没改地形的同一颗星球的,在一处堆高、把最高的山压平都不改别处的门槛
-   */
+  /** 最高海拔(米):陆地的最高处;改过地形、画了草图的世界(草图改了板块的除外)照没改地形的同一颗星球的 */
   maxElevation: number;
+  /** 地图插件改海拔之前的最高峰(米;只在有改海拔的地图插件时记):山名、山峰符号的门槛照它算,不给时照 maxElevation */
+  terrainPeak?: number;
   /** 作者放的火山(阶段 4 改地形):每座的峰顶地块,手绘风画火山符号;没有 = 空 */
   volcanoes: number[];
   /**
@@ -128,6 +129,10 @@ export interface World {
   terrain?: TerrainOp[];
   /** 生成时照着的草图格子图(gen/sketch.ts 的 sketchGrid);没画 = 不给。草图算星球的一部分:planetTempo 也照它生成 */
   sketch?: Sketch;
+  /** 生成时出手的地图插件(MapPlugin.key,按先后);没用 = 不给。和草图一样算星球的一部分 */
+  mapPlugins?: string[];
+  /** 地图插件出的图层;没有 = 不给 */
+  mapLayers?: MapLayer[];
 }
 
 export type Progress = (stage: string, pct: number) => void;
@@ -154,8 +159,12 @@ export interface TerrainBase {
    * 不然 = 这一半自己的。改过地形、只用了高度笔的世界的最高海拔(World.maxElevation)照它
    */
   peak: number;
+  /** 地图插件改海拔之前的最高峰(米;只在有改海拔的地图插件时记) */
+  terrainPeak?: number;
   /** 海拔 60 米以上的陆地块数(太大的湖按它定) */
   highLand: number;
+  /** 地图插件改海拔时标的:积成的湖再大也不填平(没标 = null) */
+  keepLakes: Uint8Array | null;
   /** 侵蚀高度换算成米时每一次用的"最高峰"(按先后;没改地形的世界记下的给改过地形的同一颗星球用,见 planetOf) */
   refs: number[];
 }
@@ -166,7 +175,9 @@ export interface BaseCache {
 
 /** 侵蚀之前套上的几种地形修改(火山、山脉、抬起陆地、沉成海):前一半只看它们 */
 const isShapeOp = (o: TerrainOp) => o.kind === 'volcano' || o.kind === 'range' || o.kind === 'raise' || o.kind === 'sink';
-const baseKeyOf = (p: WorldParams, shapes: readonly TerrainOp[]) => JSON.stringify([Object.entries(p).sort(([a], [b]) => (a < b ? -1 : 1)), shapes]);
+const baseKeyOf = (p: WorldParams, shapes: readonly TerrainOp[], plugins: readonly MapPlugin[]) =>
+  JSON.stringify([Object.entries(p).sort(([a], [b]) => (a < b ? -1 : 1)), shapes, ...(plugins.length ? [mapPluginKeys(plugins)] : [])]);
+const sameArr = (a: Uint8Array | undefined, b: Uint8Array | undefined) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
 const sameSketchGrid = (a: Sketch | null, b: Sketch | null) =>
   a === b ||
   (!!a &&
@@ -174,6 +185,10 @@ const sameSketchGrid = (a: Sketch | null, b: Sketch | null) =>
     a.coast === b.coast &&
     a.fill === b.fill &&
     a.noNewLand === b.noNewLand &&
+    a.trace === b.trace &&
+    sameArr(a.mask, b.mask) &&
+    sameArr(a.heights?.grey, b.heights?.grey) &&
+    sameArr(a.heights?.off ?? undefined, b.heights?.off ?? undefined) &&
     samePlates(a.plates, b.plates) &&
     a.grid.length === b.grid.length &&
     a.grid.every((v, i) => v === b.grid[i]));
@@ -182,10 +197,27 @@ const sameSketchGrid = (a: Sketch | null, b: Sketch | null) =>
 interface Planet {
   refs: number[];
   peak: number;
+  /** 地图插件改海拔之前的最高峰(米;只在有改海拔的地图插件时记) */
+  terrainPeak?: number;
 }
 /** 按参数记最近几颗(planetOf) */
 const planetMemo = new Map<string, Planet>();
 const PLANET_MEMO = 4;
+
+/** 回放帧加上 before → after 改动的差值(回放用的是现在的海陆,最后一帧和现在的地形对得上) */
+function addToFrames(frames: readonly Float32Array[], before: Float32Array, after: Float32Array): void {
+  const changed: number[] = [];
+  for (let i = 0; i < after.length; i++) if (after[i] !== before[i]) changed.push(i);
+  if (!changed.length) return;
+  for (const fr of frames) for (const i of changed) fr[i] += after[i] - before[i];
+}
+
+/** 标过的地块(非 0)并成一张 0 / 1 */
+function editedMask(n: number, ...marks: (ArrayLike<number> | null | undefined)[]): Uint8Array {
+  const out = new Uint8Array(n);
+  for (const m of marks) if (m) for (let i = 0; i < n; i++) if (m[i]) out[i] = 1;
+  return out;
+}
 
 /** 陆地最高处(米;没有陆地 = 0) */
 function landPeak(land: Uint8Array, elevation: Float32Array): number {
@@ -199,14 +231,14 @@ function landPeak(land: Uint8Array, elevation: Float32Array): number {
  * 陆地最高处。改过地形的世界远处照它换算(growTerrain),和这颗星球逐位一样高,最高海拔也照它;
  * 按参数记着,编辑地形时涂第二笔起不再重算。mesh = 改过地形的世界已经撒好的地块(同样的参数撒出来的一样,省得再撒一遍)
  */
-function* planetOf(p: WorldParams, mesh: Mesh, climateP: ClimateParams): Generator<void, Planet> {
-  const key = baseKeyOf(p, []);
+function* planetOf(p: WorldParams, mesh: Mesh, climateP: ClimateParams, plugins: readonly MapPlugin[]): Generator<void, Planet> {
+  const key = baseKeyOf(p, [], plugins);
   let planet = planetMemo.get(key);
   if (planet) {
     planetMemo.delete(key);
   } else {
-    const b = yield* growTerrain(p, null, [], climateP, () => {}, key, mesh);
-    planet = { refs: b.refs, peak: b.peak };
+    const b = yield* growTerrain(p, null, [], climateP, () => {}, key, plugins, mesh);
+    planet = { refs: b.refs, peak: b.peak, ...(b.terrainPeak !== undefined ? { terrainPeak: b.terrainPeak } : {}) };
     if (planetMemo.size >= PLANET_MEMO) planetMemo.delete(planetMemo.keys().next().value!);
   }
   planetMemo.set(key, planet);
@@ -228,7 +260,16 @@ function meshOf(W: number, H: number, spacing: number, seed: number): Mesh {
 }
 
 /** 前一半(见 TerrainBase):ops 只给侵蚀之前套的那几种。一段一段算,段与段之间停一下(见 generateWorldSteps) */
-function* growTerrain(p: WorldParams, sk: Sketch | null, ops: readonly TerrainOp[], climateP: ClimateParams, progress: Progress, key: string, meshIn?: Mesh): Generator<void, TerrainBase> {
+function* growTerrain(
+  p: WorldParams,
+  sk: Sketch | null,
+  ops: readonly TerrainOp[],
+  climateP: ClimateParams,
+  progress: Progress,
+  key: string,
+  plugins: readonly MapPlugin[],
+  meshIn?: Mesh,
+): Generator<void, TerrainBase> {
   const W = MAP_W;
   const H = MAP_H;
 
@@ -255,7 +296,7 @@ function* growTerrain(p: WorldParams, sk: Sketch | null, ops: readonly TerrainOp
   const skTouched = tect.sketchTouched;
   // 改过地形的世界换算成米:远处照没改地形的同一颗星球的"最高峰"(planet),草图涂过的地方照这个世界自己的(和以前一样,
   // 涂的高山不会高得离谱),中间几圈平滑过渡(blend:涂过的 1,往外几圈降到 0)。涂一道山,远处的山不跟着变矮
-  const planet = edited ? yield* planetOf(p, mesh, climateP) : null;
+  const planet = edited ? yield* planetOf(p, mesh, climateP, plugins) : null;
   let blend: Float32Array | null = null;
   if (planet && skTouched) {
     const f = new Float32Array(n);
@@ -401,6 +442,7 @@ function* growTerrain(p: WorldParams, sk: Sketch | null, ops: readonly TerrainOp
     for (const i of cut) fr[i] += (base[i] - plateau[i]) * g;
   }
   const elevation = toMeters(h, peak, base);
+  if (sk?.heights) pullToGrey(mesh, land, elevation, sk.heights);
   history.push(elevation.slice());
   yield;
 
@@ -438,16 +480,48 @@ function* growTerrain(p: WorldParams, sk: Sketch | null, ops: readonly TerrainOp
       elevation[i] -= depth * Math.exp(-geo.near2(i, c, r3) / (r * r));
     }
   }
+  let keepLakes: Uint8Array | null = null;
+  let terrainPeak: number | undefined;
+  if (hasStage(plugins, 'height')) {
+    terrainPeak = planet ? planet.terrainPeak : landPeak(land, elevation);
+    const before = elevation.slice();
+    keepLakes = heightHooks(plugins, mesh, p.seed, elevation, land, tect.plate, (pl, st) => progress(mapStageNote(pl, st), 0.6), {
+      tect,
+      params: p,
+      edited: () => editedMask(n, touched, skTouched),
+    });
+    addToFrames(history, before, elevation);
+  }
   const top = planet ? planet.peak : landPeak(land, elevation);
-  return { key, sketch: sk && { ...sk, grid: sk.grid.slice() }, mesh, tect, elevation, history, touched, peak: top, highLand, refs };
+  return { key, sketch: sk && { ...sk, grid: sk.grid.slice() }, mesh, tect, elevation, history, touched, peak: top, ...(terrainPeak !== undefined ? { terrainPeak } : {}), highLand, keepLakes, refs };
+}
+
+/** 照图原样的连续高低:侵蚀完的海拔往图的亮度拉回一半(山脊、河谷留着,高低照图) */
+const GREY_PULL = 0.5;
+const GREY_TOP_M = 4200;
+const GREY_BASE_M = 20;
+function pullToGrey(mesh: World['mesh'], land: Uint8Array, elevation: Float32Array, hs: NonNullable<Sketch['heights']>) {
+  for (let i = 0; i < mesh.n; i++) {
+    if (!land[i]) continue;
+    const v = heightAt(hs, mesh.x[i], mesh.y[i], mesh.width, mesh.height);
+    if (!(v > 0)) continue;
+    elevation[i] = GREY_PULL * (GREY_BASE_M + GREY_TOP_M * greyRise(v)) + (1 - GREY_PULL) * elevation[i];
+  }
 }
 
 /**
  * terrain:作者的地形修改(WorldEdits.terrain,按先后;不给 / 空 = 不改);sketch:草图涂成的格子图(不给 / null = 没画)。
  * cache:记着上一次的前一半(见 TerrainBase);参数、草图、侵蚀之前的地形修改都没变时跳过网格、板块、侵蚀
  */
-export function generateWorld(params: WorldParams, progress: Progress = () => {}, terrain?: readonly TerrainOp[], sketch?: Sketch | null, cache?: BaseCache): World {
-  const it = generateWorldSteps(params, progress, terrain, sketch, cache);
+export function generateWorld(
+  params: WorldParams,
+  progress: Progress = () => {},
+  terrain?: readonly TerrainOp[],
+  sketch?: Sketch | null,
+  cache?: BaseCache,
+  mapPlugins?: readonly MapPlugin[],
+): World {
+  const it = generateWorldSteps(params, progress, terrain, sketch, cache, mapPlugins);
   for (;;) {
     const r = it.next();
     if (r.done) return r.value;
@@ -459,7 +533,16 @@ export function generateWorld(params: WorldParams, progress: Progress = () => {}
  * 或者不接着算了(后台线程编辑地形时新的一笔来了,上一笔不用算完)。接着算到底和 generateWorld 一模一样;
  * 中途不算了,记着的东西(cache 里的前一半等)要么还是原来的、要么是算完了的一份,不会是算了一半的
  */
-export function* generateWorldSteps(params: WorldParams, progress: Progress = () => {}, terrain?: readonly TerrainOp[], sketch?: Sketch | null, cache?: BaseCache): Generator<void, World> {
+export function* generateWorldSteps(
+  params: WorldParams,
+  progress: Progress = () => {},
+  terrain?: readonly TerrainOp[],
+  sketch?: Sketch | null,
+  cache?: BaseCache,
+  mapPlugins: readonly MapPlugin[] = [],
+  /** 地图插件要出图层时:地图长好、还没出图层那一下交出世界(之后出的图层补进同一个对象) */
+  mapReady?: (w: World) => void,
+): Generator<void, World> {
   const p = { ...DEFAULT_PARAMS, ...params };
   // 地形修改 + 地形大事(upheaval.ts 生成大事以后的世界时接在后面)
   const ops = cleanTerrainOps(terrain ?? [], TERRAIN_MAX_OPS + UPHEAVALS_MAX * UPHEAVAL_OPS_MAX);
@@ -472,22 +555,22 @@ export function* generateWorldSteps(params: WorldParams, progress: Progress = ()
   };
   const sk = sketchUsed(sketch) ? sketch : null;
   const shapes = ops.filter(isShapeOp);
-  const key = baseKeyOf(p, shapes);
+  const key = baseKeyOf(p, shapes, mapPlugins);
   const had = cache?.base;
   let base: TerrainBase;
   if (had && had.key === key && sameSketchGrid(had.sketch, sk)) {
     base = had;
     progress('湖泊与水系', 0.62);
   } else {
-    base = yield* growTerrain(p, sk, shapes, climateP, progress, key);
+    base = yield* growTerrain(p, sk, shapes, climateP, progress, key, mapPlugins);
     if (cache) cache.base = base;
   }
   // 没改地形的星球:记下它的"最高峰"(planetOf 要的就是这一份),之后编辑地形涂第一笔不用再生成一遍这颗星球
   if (!sk && !shapes.length && !planetMemo.has(key)) {
     if (planetMemo.size >= PLANET_MEMO) planetMemo.delete(planetMemo.keys().next().value!);
-    planetMemo.set(key, { refs: base.refs, peak: base.peak });
+    planetMemo.set(key, { refs: base.refs, peak: base.peak, ...(base.terrainPeak !== undefined ? { terrainPeak: base.terrainPeak } : {}) });
   }
-  const { mesh, touched, highLand } = base;
+  const { mesh, touched, highLand, keepLakes } = base;
   const { n } = mesh;
   const elevation = base.elevation.slice();
   // 改地形:高度五种笔(抬高、压低、平滑、抹平、定高)直接改海拔;涂过海平面的地方海陆跟着变(在副本上改,前一半记着的不动)。
@@ -539,22 +622,16 @@ export function* generateWorldSteps(params: WorldParams, progress: Progress = ()
   }
   // 太大的湖(平原上的浅洼地被整片灌满)不自然:填成平地
   const maxLake = Math.max(40, Math.round(highLand * 0.004));
-  const seen = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    if (water[i] !== 2 || seen[i]) continue;
-    const comp = [i];
-    seen[i] = 1;
-    for (let q = 0; q < comp.length; q++) {
-      const c = comp[q];
-      for (let k = mesh.adjStart[c]; k < mesh.adjStart[c + 1]; k++) {
-        const j = mesh.adj[k];
-        if (water[j] === 2 && !seen[j]) {
-          seen[j] = 1;
-          comp.push(j);
-        }
-      }
-    }
-    if (comp.length > maxLake && !(userLake && comp.some((c) => userLake[c])) && !(painted && comp.some((c) => painted[c]))) {
+  // 照图原样:图上是陆地的地方不另长湖
+  const drawnLand = sk?.trace ? sketchCells(mesh, sk.grid) : null;
+  for (const comp of components(mesh, water.map((x) => (x === 2 ? 1 : 0)))) {
+    const drawn = !!drawnLand && comp.some((c) => drawnLand[c] >= SKETCH_LAND);
+    if (
+      (comp.length > maxLake || drawn) &&
+      !(userLake && comp.some((c) => userLake[c])) &&
+      !(painted && comp.some((c) => painted[c])) &&
+      !(keepLakes && comp.some((c) => keepLakes[c]))
+    ) {
       for (const c of comp) {
         water[c] = 0;
         elevation[c] = pool.filled[c] - 1;
@@ -563,7 +640,7 @@ export function* generateWorldSteps(params: WorldParams, progress: Progress = ()
   }
   // 湖心的小块地(周围全是湖水):不成州,淹成湖(湖面高度取周围湖水的最高处,湖底比水面低一点)。
   // 上面填平的湖也是陆地了,重新走一遍
-  seen.fill(0);
+  const seen = new Uint8Array(n);
   const islet = Math.max(1, Math.round((LAKE_ISLET * n) / 36000));
   for (let i = 0; i < n; i++) {
     if (water[i] !== 0 || seen[i]) continue;
@@ -625,9 +702,24 @@ export function* generateWorldSteps(params: WorldParams, progress: Progress = ()
   progress('风与降水', 0.72);
   const currents = computeCurrents(mesh, water);
   const clim = computeClimate(mesh, elevation, water, climateP, currents, true);
+  const edited = () => editedMask(n, touched, tect.sketchTouched, painted, userLake, userRiver);
+  if (hasStage(mapPlugins, 'climate')) {
+    climateHooks(
+      mapPlugins,
+      mesh,
+      p.seed,
+      { ...clim, elevation, water, rainSummer: clim.rainSummer!, rainWinter: clim.rainWinter! },
+      (pl, st) => progress(mapStageNote(pl, st), 0.76),
+      { tect, params: p, edited, currents },
+    );
+  }
   // 改地形:作者涂的更湿 / 更干 / 更暖 / 更冷
   if (ops.length) applyClimatePens(mesh, clim.temperature, clim.precipitation, ops);
   const seaIce = computeSeaIce(mesh, elevation, water, clim.temperature, clim.windX, clim.windY, p.seed);
+  const climFields = { ...clim, elevation, water, rainSummer: clim.rainSummer!, rainWinter: clim.rainWinter! };
+  if (hasStage(mapPlugins, 'seaice')) {
+    seaIceHooks(mapPlugins, mesh, p.seed, { ...climFields, seaIce }, (pl, st) => progress(mapStageNote(pl, st), 0.78), { tect, params: p, edited, currents });
+  }
 
   // ---- 水系 ----
   yield;
@@ -644,8 +736,17 @@ export function* generateWorldSteps(params: WorldParams, progress: Progress = ()
     const pet = 250 + 22 * Math.max(0, clim.temperature[i]); // 粗略蒸散
     runoff[i] = Math.max(0.03, (clim.precipitation[i] - 0.45 * pet) / 1000);
   }
-  const flux = accumulate(route, land, runoff, new Float32Array(n));
   const riverThreshold = 10 * (n / 36000);
+  if (hasStage(mapPlugins, 'runoff')) {
+    runoffHooks(mapPlugins, mesh, p.seed, { ...climFields, seaIce, runoff, riverThreshold }, (pl, st) => progress(mapStageNote(pl, st), 0.84), {
+      tect,
+      params: p,
+      edited,
+      currents,
+      downstream: route.receiver,
+    });
+  }
+  const flux = accumulate(route, land, runoff, new Float32Array(n));
   // 改地形:删河湖指着的河 —— 按先后一处处删:照现在的流量串一遍河,找指着的那条连同支流,它们的陆地段和上游流域(只沿陆地往上,
   // 不穿过湖)流量压到 DEL_WATER_FLUX 倍门槛以下;下一处按删过的再找
   if (delRivers.length) {
@@ -675,12 +776,11 @@ export function* generateWorldSteps(params: WorldParams, progress: Progress = ()
   // 湿地:低平、排水差、有水来(本地的水蒸发不完 / 大河漫滩 / 湖边)的陆地块盖成湿地(见 wetland.ts;冰原上没有)
   const wet = wetlandSuitability({ mesh, elevation, water, temperature: clim.temperature, precipitation: clim.precipitation, flux, riverThreshold });
   for (let i = 0; i < n; i++) if (water[i] === 0 && wet[i] >= WETLAND_CUT) biome[i] = Biome.Wetland;
-  // 最高海拔(山名、山峰符号的门槛按它定):改过地形、画了草图的世界(草图改了板块的除外)照没改地形的同一颗星球的
+  // 最高海拔(没带改海拔插件时,山名、山峰符号的门槛也按它定):改过地形、画了草图的世界(草图改了板块的除外)照没改地形的同一颗星球的
   // (TerrainBase.peak;后一半只挖湖、填洼地、把海平面以下的垫平,陆地最高处不变),涂一道高山、放一座大火山、
   // 用高度笔堆高、把最高的山压平都不改远处山名、山峰符号的门槛
   const maxElevation = (ops.length > 0 || sk) && !sk?.plates ? base.peak : landPeak(land, elevation);
-
-  return {
+  const world: World = {
     params: p,
     width: W,
     height: H,
@@ -700,10 +800,47 @@ export function* generateWorldSteps(params: WorldParams, progress: Progress = ()
     rivers,
     history,
     maxElevation,
+    ...(base.terrainPeak !== undefined ? { terrainPeak: base.terrainPeak } : {}),
     volcanoes: ops.length ? volcanoPeaks(mesh, water, elevation, ops) : [],
     ...(ops.length ? { terrain: ops.slice() } : {}),
     ...(sk ? { sketch: sk } : {}),
+    ...(mapPlugins.length ? { mapPlugins: mapPluginKeys(mapPlugins) } : {}),
   };
+  if (hasStage(mapPlugins, 'layers')) {
+    // 图层不挡地图:调用方可以先交地图,下一段再算图层
+    mapReady?.(world);
+    yield;
+    const { temperature, precipitation, windX, windY, rainSummer, rainWinter } = clim;
+    const mapLayers: MapLayer[] = layerHooks(mapPlugins, mesh, p.seed, {
+      elevation,
+      water,
+      temperature,
+      precipitation,
+      windX,
+      windY,
+      rainSummer: rainSummer!,
+      rainWinter: rainWinter!,
+      plate: tect.plate,
+      waterLevel,
+      seaIce,
+      biome,
+      flux,
+      riverThreshold,
+      rivers,
+    }, (pl, st) => progress(mapStageNote(pl, st), 0.92), {
+      tect,
+      params: p,
+      edited,
+      currents,
+      downstream: route.receiver,
+      fillLevel: pool.filled,
+      runoff,
+      wetland: wet,
+      maxElevation,
+    });
+    if (mapLayers.length) world.mapLayers = mapLayers;
+  }
+  return world;
 }
 
 /** 把超过阈值的径流 cell 串成河道折线:从每条支流源头往下游走,遇到干流 / 湖 / 海就停。 */

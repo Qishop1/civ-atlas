@@ -11,6 +11,7 @@
  *   parts/flags.gz       各国历代的旗(FlagBook)
  *   parts/author.gz      作者的内容:AI 写的正文(可选)
  *   parts/thumb.jpg      封面(可选)
+ *   parts/planet.gz      没改地形的星球参照(可选,见 PlanetValue)
  *   parts/ext.xxx.gz     插件存的数据(可选,见 PLUGIN_DATA_PREFIX)
  *   parts/sim.xxx.gz     推演插件推到哪的状态(可选,见 SIM_STATE_PREFIX)
  *   parts/layer.xxx.yyy.gz  存进世界的插件图层(可选,见 PLUGIN_LAYER_PREFIX)
@@ -42,6 +43,7 @@
  * 纯定义,不碰 DOM,网页、worker、Node(服务器)共用一份。
  */
 import type { SaveFile } from './savefile';
+import type { PlanetNames, PlanetTempo } from './civ/types';
 
 /** 文件的后缀 */
 export const WORLD_FILE_EXT = '.civworld';
@@ -113,8 +115,13 @@ export const pluginDataPart = (pluginId: string): string => `${PLUGIN_DATA_PREFI
  * 内容是 packValue 打的值,只有数和数表的名字,网站逐项核对(worldValidate.ts 的 validateSimState),不算只当字节留着的块
  */
 export const SIM_STATE_PREFIX = 'sim.';
-export const SIM_STATE_SCHEMA = 1;
-/** 一块最多多少字节(解压后):20 万地块的世界约 5000 州,插件 64 栏按州的表每格存三份约 8 MB,留四倍 */
+/**
+ * 状态块里能出现新东西(新的影响口、命令种类,放宽的上限)就加一:比软件新的块只当字节留着,老一版不会拿认不得的口名报坏。
+ * 每一版都是上一版加东西,老版本的块照旧读。2:又一批按国的影响口(revolt.odds 等);3:又一批按州的(sack.odds 等);4:数据栏(columns);
+ * 5:放宽的上限(表 32 张、小本子 1 MB、一次 256 条命令)
+ */
+export const SIM_STATE_SCHEMA = 5;
+/** 一块最多多少字节(解压后):插件 128 栏按州的表,20 万地块、陆地八成(约 2000 州)实测 4.3 MB;按 5000 州、每格存三份约 15 MB,留一倍 */
 export const SIM_STATE_MAX_BYTES = 32 * 1000 * 1000;
 export const simStatePart = (pluginId: string): string => `${SIM_STATE_PREFIX}${pluginId}`;
 
@@ -124,6 +131,7 @@ export const simStatePart = (pluginId: string): string => `${SIM_STATE_PREFIX}${
  * 同一个文件里有 sim.<插件编号> 的是推演插件推出来的,跟着历史走:读的时候接回 Civ.simLayers,换了历史就整批换掉
  */
 export const PLUGIN_LAYER_PREFIX = 'layer.';
+/** 第 1 版已对外定下(docs/plugins/layer-format.md,样本测试守着):结构要变只能出新版本,第 1 版照旧读、照旧画 */
 export const PLUGIN_LAYER_SCHEMA = 1;
 /** 图层编号:块名最长 64,放下 layer.<最长 32 字的插件编号>. 还剩 25 个字 */
 export const PLUGIN_LAYER_ID = /^[a-z0-9][a-z0-9-]{0,24}$/;
@@ -175,6 +183,15 @@ export interface PluginLayerValue {
   opacity?: number;
 }
 
+/**
+ * 一个地图插件在世界里的那一串(World.mapPlugins 的一项,线程里的世界键、生成的缓存也按它认):
+ * 「编号@文件指纹」,有滑条的后面接按名字排好的 [名字, 值] 串(滑条照清单补齐以后的)
+ */
+export function mapPluginKey(p: { id: string; sum: string; params?: Readonly<Record<string, number>> }): string {
+  const params = Object.entries(p.params ?? {}).sort(([a], [b]) => (a < b ? -1 : 1));
+  return `${p.id}@${p.sum}${params.length ? JSON.stringify(params) : ''}`;
+}
+
 /** 用过的插件:世界里只记这些,绝不放插件的代码 */
 export interface WorldPlugin {
   id: string;
@@ -189,6 +206,9 @@ export interface WorldPlugin {
   /** 插件的参数(只有数据,大小有上限) */
   params?: Record<string, unknown>;
 }
+
+/** 推演插件、地图插件:世界长成什么样、历史怎么走由它们定(原件、配方指纹都不记插件) */
+export const shapesWorld = (p: Pick<WorldPlugin, 'role'>): boolean => p.role === 'sim' || p.role === 'map';
 
 /** 第几次修订 */
 export interface WorldRevision {
@@ -221,7 +241,19 @@ export const KNOWN_PARTS: ReadonlyMap<string, { file: string; required: boolean;
   ['flags', { file: 'parts/flags.gz', required: true, need: 'view' }],
   ['author', { file: 'parts/author.gz', required: false, need: 'extra' }],
   ['thumb', { file: 'parts/thumb.jpg', required: false, need: 'extra' }],
+  ['planet', { file: 'parts/planet.gz', required: false, need: 'extra' }],
 ]);
+
+/**
+ * planet 那一块:用地图插件长、改过地形的世界,推历史要照"没改地形的同一颗星球"的两样,存的时候(插件在手)算好,
+ * 没装插件的人推历史用它,不用重长那颗星球。不给的那一样 = 没存
+ */
+export interface PlanetValue {
+  /** 扩张节拍和城的人口折算(gen/civ 的 planetTempo;null = 那颗星球长不出文明) */
+  tempo?: PlanetTempo | null;
+  /** 山海湖岛照着沿用的地名:只对得上起它的那套设定(key) */
+  names?: PlanetNames;
+}
 
 /** 作者内容里的一条 AI 正文(和浏览器里存的 AiNote 同样的字段) */
 export interface AuthorNote {

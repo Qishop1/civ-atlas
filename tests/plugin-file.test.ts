@@ -6,9 +6,10 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { PERMISSIONS, PERMISSION_FOOTER, PERMISSION_FOOTER_WRITE, PLUGIN_CAPS, permissionFooter, permissionLines, type PermissionKey } from '../src/plugin/pluginCaps';
-import { PluginFileError, openPluginFile, packPluginFile, type PluginFileErrorKind } from '../src/plugin/pluginFile';
-import { PLUGIN_SAMPLES, goodInput, goodPlugin, put, variant } from './lib/pluginFileSample';
+import { PERMISSIONS, PERMISSION_FOOTER, PERMISSION_FOOTER_SIM, PERMISSION_FOOTER_WRITE, PLUGIN_CAPS, permissionFooter, permissionLines, type PermissionKey } from '../src/plugin/pluginCaps';
+import { PLUGIN_MAX_BYTES, PluginFileError, openPluginFile, packPluginFile, type PluginFileErrorKind } from '../src/plugin/pluginFile';
+import { openPluginFileFully } from '../src/plugin/pluginSimTables';
+import { PLUGIN_SAMPLES, goodInput, goodPlugin, goodSimInput, goodSimPlugin, put, variant } from './lib/pluginFileSample';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -19,7 +20,7 @@ const sha = (b: Uint8Array) => createHash('sha256').update(b).digest('hex');
 async function expectKind(bytes: Uint8Array, kind: PluginFileErrorKind, hint = '', says = ''): Promise<void> {
   let err: unknown;
   try {
-    await openPluginFile(bytes);
+    await openPluginFileFully(bytes);
   } catch (e) {
     err = e;
   }
@@ -48,6 +49,16 @@ describe('插件文件:打包再读回', () => {
   it('Blob 也读得了', async () => {
     const p = await openPluginFile(new Blob([await goodPlugin()]));
     expect(p.manifest.id).toBe('route-measure');
+  });
+
+  it('整个文件最大 8 MB,main.js 最大 7 MB:7 MB 的代码打得出、读得了', async () => {
+    expect(PLUGIN_MAX_BYTES).toBe(8 * 1024 * 1024);
+    const input = goodInput();
+    const code = `// big\n${'x'.repeat(7 * 1024 * 1024 - 8)}`;
+    const bytes = await packPluginFile({ ...input, files: { ...input.files, 'main.js': code } });
+    expect(bytes.length).toBeGreaterThan(2 * 1024 * 1024);
+    const p = await openPluginFile(bytes);
+    expect(p.code.length).toBe(code.length);
   });
 
   it('可选的字段、图标都不给也行', async () => {
@@ -85,13 +96,19 @@ describe('插件文件:每种错一个坏样本', () => {
       await expectKind(await s.build(), s.kind, s.why, s.says);
     });
   }
+  it('表的公式:网页主线程读的时候不查(不带数表引擎),推演线程、服务器读的时候查', async () => {
+    const s = PLUGIN_SAMPLES.find((x) => x.name === 'sim-table-formula')!;
+    const bytes = await s.build();
+    expect((await openPluginFile(bytes)).manifest.id).toBe('magic');
+    await expectKind(bytes, 'broken', s.why, s.says);
+  });
 });
 
 describe('仓库里的样本', () => {
   const index: { file: string; kind: string; why: string }[] = JSON.parse(readFileSync(join(DIR, 'index.json'), 'utf8'));
 
   it('和样本表对得上(改了样本表要跑 scripts/plugin-file-samples.ts)', () => {
-    const want = ['good', ...PLUGIN_SAMPLES.filter((s) => !s.big).map((s) => s.name)].map((n) => `${n}.civplugin`);
+    const want = ['good', 'good-sim', 'good-map', ...PLUGIN_SAMPLES.filter((s) => !s.big).map((s) => s.name)].map((n) => `${n}.civplugin`);
     expect(index.map((e) => e.file)).toEqual(want);
   });
 
@@ -124,7 +141,7 @@ describe('要更新网站时说清要的是什么', () => {
     expect((await needOf((m) => (m.requires[0] = 'world.read@2'))).need).toBe('world.read 第 2 版');
     expect((await needOf((m) => (m.format = 2))).need).toBe('第 2 版插件文件');
     expect((await needOf((m) => (m.api = 3))).need).toBe('第 3 版插件接口');
-    expect((await needOf((m) => (m.role = 'sim'))).need).toBe('sim 这种插件');
+    expect((await needOf((m) => (m.role = 'dream'))).need).toBe('dream 这种插件');
   });
 
   it('格式更新时名字还没查过:名字不合规矩就不带', async () => {
@@ -147,7 +164,7 @@ describe('权限框', () => {
     expect(PLUGIN_CAPS.get('author.write@1')).toBe('authorWrite');
     expect(PLUGIN_CAPS.get('store.world@1')).toBe('storeWorld');
     const loud = (Object.keys(PERMISSIONS) as PermissionKey[]).filter((k) => PERMISSIONS[k].loud);
-    expect(loud).toEqual(['authorRead', 'authorWrite']);
+    expect(loud).toEqual(['authorRead', 'authorWrite', 'mapSteer', 'simSteer']);
     expect(PERMISSIONS.storeWorld.note).toContain('不能公开分享');
     expect(PERMISSIONS.authorWrite.note).toContain('能撤销');
   });

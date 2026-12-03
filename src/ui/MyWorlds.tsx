@@ -35,10 +35,10 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { lookForLostWorlds } from './lostWorlds';
 import { holdWorld } from './worldHolds';
-import { currentUnsaved, deleteWorld, duplicateWorld, listWorlds, loadWorld, notify, persistent, renameWorld, restoreWorld, storageFullWhy, useSavesVersion, type StoredWorld } from './saveStore';
+import { currentUnsaved, deleteWorld, deleteWorlds, duplicateWorld, listWorlds, loadWorld, notify, persistent, renameWorld, restoreWorld, restoreWorlds, storageFullWhy, useSavesVersion, type StoredWorld } from './saveStore';
 import { isCoarse } from './device';
 import { withFileFlow } from './worldFileLazy';
-import { closeTrash, openAccount, openLogin, openSubmitDialog, useAccountPanelOpen, useTrashView } from './AccountDialogs';
+import { Dialog, closeTrash, openAccount, openLogin, openSubmitDialog, useAccountPanelOpen, useTrashView } from './AccountDialogs';
 import { askPhone, phoneRequired, useSubmitBan, useSubmitOn } from './submitView';
 import { accountServer } from '../account/server';
 import { displayName, useSession } from '../account/session';
@@ -59,10 +59,11 @@ import { BEIAN } from './beian';
 import { HomeGlobe } from './studio/HomeGlobe';
 import { OldSiteBadge } from './OldSiteBadge';
 import { BETA_SITE, OLD_SITE } from './oldSite';
-import { civName, mapBrief, mapGroups, mapLine, mapName, type MapGroup } from './mapGroups';
+import { civName, groupIds, mapBrief, mapGroups, mapLine, mapName, type MapGroup } from './mapGroups';
+import { mapEditOn } from './mapEditFlag';
 import { GENERATOR_VERSION } from '../gen/edits';
 import { loadGallery, useGallery, type GalleryWork } from '../account/gallery';
-import { GalleryFeatured } from './Gallery';
+import { GalleryFeatured, forgetGalleryFind } from './Gallery';
 import { rulesUiOn } from './rules/flag';
 import { RulesTabHost } from './rules/RulesHost';
 import { openRulesText } from './rules/sheetStore';
@@ -103,6 +104,8 @@ export interface MyWorldsProps {
   onOpenText: (text: string, fileName?: string) => void;
   /** 在这个世界(或只存了地图的那一份)的地图上打造新文明 */
   onNewCiv: (id: string) => void;
+  /** 修改这个世界(或只存了地图的那一份)的地图 */
+  onEditMap?: (id: string) => void;
   /** 点了打开(或打造新文明)、地图程序还没下完:哪一个、下了百分之几(null = 不知道) */
   opening?: { id: string; pct: number | null } | null;
   /** 去作品墙那一页(不给 = 不放入口) */
@@ -165,8 +168,10 @@ function worldLine(w: StoredWorld): string {
   return w.alive ? `${seed}，现存 ${w.alive} 国` : `${seed}，没有文明`;
 }
 
-export function MyWorlds({ phone, onOpen: openWorld, onNew, onOpenText, onNewCiv: newCiv, opening, onGallery, onOpenWork }: MyWorldsProps) {
+export function MyWorlds({ phone, onOpen: openWorld, onNew, onOpenText, onNewCiv: newCiv, onEditMap, opening, onGallery, onOpenWork }: MyWorldsProps) {
   const v = useSavesVersion();
+  // 回到我的世界:下次进作品墙搜索框是空的
+  useEffect(forgetGalleryFind, []);
   const list = useMemo(() => listWorlds(), [v]);
   const groups = useMemo(() => mapGroups(list), [list]);
   const civs = useMemo(() => list.filter((w) => !w.map), [list]);
@@ -422,7 +427,7 @@ export function MyWorlds({ phone, onOpen: openWorld, onNew, onOpenText, onNewCiv
         </div>
       )}
       {feOn && !rulesTab && <GalleryFeatured phone={phone} onOpen={onOpenWork!} onGallery={onGallery!} />}
-      {!empty && tab === 'maps' && <MapGrid groups={groups} phone={phone} pick={pick} onPick={(k) => setView({ pick: k })} onOpen={onOpen} onNewCiv={onNewCiv} waitOf={waitOf} />}
+      {!empty && tab === 'maps' && <MapGrid groups={groups} phone={phone} pick={pick} onPick={(k) => setView({ pick: k })} onOpen={onOpen} onNewCiv={onNewCiv} onEditMap={onEditMap} waitOf={waitOf} />}
       {!empty && tab === 'civs' && !civs.length && <p className="mw-none">还没有文明。到「地图」里选一张地图打造文明，或者新建世界。</p>}
       {!empty && tab === 'civs' && civs.length > 0 && (
         <div className="mw-grid" role="list">
@@ -702,7 +707,13 @@ function WorldCard({
                   // AI 写的史书、名字由来跟着复制;存不下就说一声(这一页里还看得到,刷新以后没有)
                   if (!copyNotes(w.id, id)) more.push('AI 写的史书、名字由来没能一起存下（浏览器存储已满）');
                   void copyResults(w.id, id);
-                  notify({ kind: more.length > 1 ? 'warn' : 'ok', text: `已复制一份「${name}」`, more });
+                  void import('./worldStore')
+                    .then((m) => m.copyWorldPlugins(w.id, id))
+                    .catch(() => 'failed' as const)
+                    .then((r) => {
+                      if (r === 'failed') more.push('用到的插件没能一起存下，打开可能和原来不一样（浏览器存储已满）');
+                      notify({ kind: more.length > 1 ? 'warn' : 'ok', text: `已复制一份「${name}」`, more });
+                    });
                 })}
               >
                 <Icon name="copy" size={16} />
@@ -797,6 +808,105 @@ function removeWorld(id: string, name: string) {
   });
 }
 
+/** 删掉一张地图连同上面的文明:一个提示条,「撤销」全部放回;别的照删一个世界 */
+function removeMapGroup(g: MapGroup) {
+  const ids = groupIds(g);
+  const account = fullOverview()?.account;
+  const inAccount = ids.some((id) => account?.some((w) => w.id === id));
+  const name = mapName(g.head);
+  const gone = deleteWorlds(ids);
+  if (!gone.length) return notify({ kind: 'ok', text: `「${name}」已在别的页面里删掉了` });
+  const frees = gone.map((d) => holdWorld(d.id));
+  const n = gone.filter((d) => d.id !== g.map?.id).length;
+  let undoFailed = false;
+  notify({
+    kind: 'ok',
+    text: n ? `已删除「${name}」和上面的 ${n} 个文明` : `已删除「${name}」`,
+    ...(inAccount ? { more: ['账号里那份还在，要删到账号窗里删'] } : {}),
+    action: {
+      label: '撤销',
+      act: 'world-undelete',
+      onClick: () => {
+        const left = restoreWorlds(gone);
+        if (!left.length) return notify(null);
+        undoFailed = true;
+        notify({ kind: 'error', text: left.length < gone.length ? `有 ${left.length} 个没能放回去` : '没能放回去', more: ['浏览器存储已满'] });
+      },
+    },
+    onGone: () => {
+      if (undoFailed) return;
+      for (const free of frees) free();
+      spaceChanged();
+      void import('./worldStore').then((m) => gone.forEach((d) => m.trashFreed(d.id))).catch(() => {});
+    },
+  });
+}
+
+/** 删地图之前问一句:列出会一起删掉的文明 */
+function MapDeleteDialog({ g, phone, onClose, onGo }: { g: MapGroup; phone: boolean; onClose: () => void; onGo: () => void }) {
+  const n = g.civs.length;
+  const account = useFullOverview()?.account;
+  const inAccount = groupIds(g).some((id) => account?.some((w) => w.id === id));
+  const title = `删除这张地图和上面的 ${n} 个文明？`;
+  const go = (
+    <button className={`acct-btn red ${phone ? 'full' : 'lg'}`} data-act="map-delete-confirm" onClick={onGo}>
+      删除地图和 {n} 个文明
+    </button>
+  );
+  const no = (
+    <button className={`acct-btn ${phone ? 'full' : 'lg'}`} data-act="map-delete-cancel" onClick={onClose}>
+      取消
+    </button>
+  );
+  return (
+    <Dialog
+      phone={phone}
+      label={title}
+      onClose={onClose}
+      testId="map-delete"
+      head={
+        <div className="acct-head">
+          <h2 className="mw-del-title">{title}</h2>
+        </div>
+      }
+    >
+      <div className="acct-body">
+        <p>「{mapName(g.head)}」这张地图，连同下面 {n} 个文明推演出来的历史、人物、史书，都会从这个浏览器里删掉。</p>
+        <div className="acct-grp mw-del-list">
+          {g.civs.map((w) => (
+            <div key={w.id} className="acct-gr">
+              <span className="mw-del-th" style={w.thumb ? { backgroundImage: `url(${w.thumb})` } : undefined} />
+              <span className="main">
+                <b>
+                  {civName(w)}
+                  {w.draft && <span className="mw-del-tag">没建完</span>}
+                </b>
+                <small>{civLine(w)}</small>
+              </span>
+              <span className="side mw-del-at">{when(w.at)}</span>
+            </div>
+          ))}
+        </div>
+        <p className="acct-small">
+          删掉以后，提示条上还能撤销。{inAccount && '账号里存的那份不动，要删到账号窗里删。'}
+        </p>
+      </div>
+      {phone ? (
+        <div className="acct-foot col">
+          {go}
+          {no}
+        </div>
+      ) : (
+        <div className="acct-foot">
+          {no}
+          <span className="acct-sp" />
+          {go}
+        </div>
+      )}
+    </Dialog>
+  );
+}
+
 /** 展开那块里一个文明的第二行:"现存 15 国" */
 function civLine(w: StoredWorld): string {
   if (w.draft) return '还在新建';
@@ -815,6 +925,7 @@ function MapGrid({
   onPick,
   onOpen,
   onNewCiv,
+  onEditMap,
   waitOf,
 }: {
   groups: MapGroup[];
@@ -823,6 +934,7 @@ function MapGrid({
   onPick: (key: string | null) => void;
   onOpen: (id: string) => void;
   onNewCiv: (id: string, at?: WaitAt) => void;
+  onEditMap?: (id: string) => void;
   waitOf: WaitOf;
 }) {
   const grid = useRef<HTMLDivElement>(null);
@@ -855,7 +967,7 @@ function MapGrid({
               </span>
             </button>
           </div>
-          {i === at && <MapPanel g={groups[sel]} col={sel % cols} cols={cols} phone={phone} onOpen={onOpen} onNewCiv={onNewCiv} waitOf={waitOf} />}
+          {i === at && <MapPanel g={groups[sel]} col={sel % cols} cols={cols} phone={phone} onOpen={onOpen} onNewCiv={onNewCiv} onEditMap={onEditMap} waitOf={waitOf} />}
         </Fragment>
       ))}
     </div>
@@ -870,6 +982,7 @@ function MapPanel({
   phone,
   onOpen,
   onNewCiv,
+  onEditMap,
   waitOf,
 }: {
   g: MapGroup;
@@ -878,15 +991,29 @@ function MapPanel({
   phone: boolean;
   onOpen: (id: string) => void;
   onNewCiv: (id: string, at?: WaitAt) => void;
+  onEditMap?: (id: string) => void;
   waitOf: WaitOf;
 }) {
   const n = g.civs.length;
   const submitOn = useSubmitOn(true);
   const banned = useSubmitBan();
+  const tools = mapEditOn();
+  const [asking, setAsking] = useState(false);
   // 在哪个世界的地图上打造:地图那一份 / 最早那个世界 / 最近的一个建好的文明(都是同一张地图;没建完的不算)
   const from = g.head.id;
   const src = (g.map ?? (g.head.draft ? g.civs.find((w) => !w.draft) : g.head))?.id;
   const style = { '--col': col, '--cols': cols } as React.CSSProperties;
+  const edit = (id: string) =>
+    onEditMap && (
+      <button className={`mw-btn${phone ? ' wide' : ''}`} data-act="map-edit" onClick={() => onEditMap(id)}>
+        修改地图
+      </button>
+    );
+  const delOne = (
+    <button className={`mw-btn${phone ? ' wide' : ''}`} data-act="map-delete" onClick={() => removeWorld(from, mapName(g.head))}>
+      删除这张地图
+    </button>
+  );
   if (!n) {
     return (
       <div className="mw-panel empty" role="group" aria-label="这张地图上还没有文明" style={style}>
@@ -895,7 +1022,7 @@ function MapPanel({
           <b>这张地图上还没有文明</b>
           {!phone && <span>{mapBrief(g.head)}</span>}
         </div>
-        <p className="mw-panel-txt">打造文明会在这张地图上从第 0 年推演：民族、国家、城都从头长出来。地图本身不再变。</p>
+        {!tools && <p className="mw-panel-txt">打造文明会在这张地图上从第 0 年推演：民族、国家、城都从头长出来。地图本身不再变。</p>}
         <div className="mw-panel-acts">
           <button className={`mw-btn blue${phone ? ' wide' : ''}${waitOf(from, 'btn') ? ' wait' : ''}`} data-act="map-new-civ" onClick={() => onNewCiv(from, 'btn')}>
             {waitOf(from, 'btn') ? (
@@ -922,9 +1049,17 @@ function MapPanel({
               <span>投到作品墙…</span>
             </button>
           )}
-          <button className={`mw-btn${phone ? ' wide' : ''}`} data-act="map-delete" onClick={() => removeWorld(from, mapName(g.head))}>
-            删除这张地图
-          </button>
+          {tools && phone ? (
+            <div className="mw-panel-2">
+              {edit(from)}
+              {delOne}
+            </div>
+          ) : (
+            <>
+              {tools && edit(from)}
+              {delOne}
+            </>
+          )}
         </div>
       </div>
     );
@@ -941,13 +1076,25 @@ function MapPanel({
       )}
     </button>
   );
+  const del = tools && (
+    <button className={`mw-btn${phone ? ' wide' : ''}`} data-act="map-delete-all" onClick={() => setAsking(true)}>
+      删除地图…
+    </button>
+  );
   return (
     <div className="mw-panel" role="group" aria-label={`这张地图上的 ${n} 个文明`} style={style}>
       <i className="mw-caret" aria-hidden="true" />
       <div className="mw-panel-hd">
         <b>这张地图上的 {n} 个文明</b>
         {!phone && <span>{mapBrief(g.head)}</span>}
-        {!phone && add}
+        {!phone && !tools && add}
+        {!phone && tools && (
+          <span className="mw-hd-acts">
+            {src && edit(src)}
+            {del}
+            {add}
+          </span>
+        )}
       </div>
       {phone ? (
         <div className="mw-panel-list" role="list">
@@ -992,6 +1139,23 @@ function MapPanel({
         </div>
       )}
       {phone && add}
+      {phone && tools && (
+        <div className="mw-panel-2">
+          {src && edit(src)}
+          {del}
+        </div>
+      )}
+      {asking && (
+        <MapDeleteDialog
+          g={g}
+          phone={phone}
+          onClose={() => setAsking(false)}
+          onGo={() => {
+            setAsking(false);
+            removeMapGroup(g);
+          }}
+        />
+      )}
     </div>
   );
 }
